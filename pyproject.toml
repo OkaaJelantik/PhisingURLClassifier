@@ -1,0 +1,17 @@
+[project]
+name = "phishing-classification"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pandas",
+    "numpy",
+    "scikit-learn",
+    "matplotlib",
+    "seaborn",
+    "jupyterlab",
+    "ipykernel",
+    "nbconvert",
+]
+
+[tool.uv]
+package = false
