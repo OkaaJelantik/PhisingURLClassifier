@@ -1,6 +1,7 @@
 """Pipeline klasifikasi deteksi website phishing (adaptasi 7 tahap regresi3.py)."""
 
 from pathlib import Path
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -152,7 +153,7 @@ def evaluate_models(X_train, X_test, y_train, y_test, random_state=42):
         "metrics": metrics,
         "best_model_name": best_model_name,
         "unseen_stats": {
-            "total_test": int(len(X_test)),
+            "total_test": len(X_test),
             "unseen_count": unseen_count,
             "seen_count": seen_count,
             "unseen_rate": unseen_count / len(X_test),
@@ -169,7 +170,16 @@ def predict_new_samples(model, feature_cols):
     phishing_row["WebsiteForwarding"] = 1
 
     borderline_row = {col: 1 for col in feature_cols}
-    for col in ["LongURL", "SubDomains", "HTTPS", "AnchorURL", "LinksInScriptTags", "ServerFormHandler", "WebsiteTraffic", "LinksPointingToPage"]:
+    for col in [
+        "LongURL",
+        "SubDomains",
+        "HTTPS",
+        "AnchorURL",
+        "LinksInScriptTags",
+        "ServerFormHandler",
+        "WebsiteTraffic",
+        "LinksPointingToPage",
+    ]:
         if col in borderline_row:
             borderline_row[col] = 0
     for col in ["PrefixSuffix-", "DomainRegLen", "AgeofDomain", "PageRank"]:
@@ -292,7 +302,9 @@ if __name__ == "__main__":
     data = load_and_split(root / "dataset" / "phishing.csv")
     s = data["summary"]
     print("=== 1. RINGKASAN DATASET ===")
-    print(f"Baris: {s['n_rows']}, Fitur: {s['n_features']}, Missing: {s['missing_values']}")
+    print(
+        f"Baris: {s['n_rows']}, Fitur: {s['n_features']}, Missing: {s['missing_values']}"
+    )
     print(f"Distribusi Kelas: {s['class_counts']}")
     print(
         f"Pola Fitur Unik: {s['n_unique_patterns']} | Duplikat: {s['n_duplicate_patterns']} ({s['duplicate_rate']:.1%})"
@@ -302,9 +314,7 @@ if __name__ == "__main__":
         data["X_train"], data["X_test"], data["y_train"], data["y_test"]
     )
     u = res["unseen_stats"]
-    print(
-        f"\n=== 2. DIAGNOSTIK KEJENUHAN TEST SET ({u['total_test']} baris) ==="
-    )
+    print(f"\n=== 2. DIAGNOSTIK KEJENUHAN TEST SET ({u['total_test']} baris) ===")
     print(
         f"Seen di Train: {u['seen_count']} | Unseen Patterns: {u['unseen_count']} ({u['unseen_rate']:.1%})"
     )
