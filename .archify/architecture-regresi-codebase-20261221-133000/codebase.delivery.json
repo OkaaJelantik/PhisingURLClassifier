@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "50c926f9-5cb1-48cc-998b-3e765afab7e2",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/home/lann/Projects/regresi/.archify/architecture-regresi-codebase-20261221-133000/candidate.json",
+  "output": "/home/lann/Projects/regresi/.archify/architecture-regresi-codebase-20261221-133000/codebase.html",
+  "specification": {
+    "sha256": "8021bbbea427a1bb358fc662820dc9eb6de13f0097defb8ee20be15ddfd1ac25",
+    "bytes": 7332
+  },
+  "artifact": {
+    "sha256": "ab5c2c51b7818080ffab2df010a0cece299194b6987150f22a62a5ca779e755e",
+    "bytes": 1241777
+  }
+}
