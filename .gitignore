@@ -14,3 +14,11 @@ devenv.local.yaml
 __pycache__/
 .ipynb_checkpoints/
 .venv/
+
+# Tooling / session artifacts (local only)
+.agent/
+.gemini/
+.archify/
+.scratch/
+.ruff_cache/
+.pytest_cache/

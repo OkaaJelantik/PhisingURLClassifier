@@ -9,7 +9,7 @@
 
 # KONTEKS ON-DEMAND
 Baca hanya saat butuh; jangan brute force baca seluruh codebase:
-- `.archify/architecture-regresi-codebase-20261221-133000/candidate.json` — graph arsitektur codebase (10 komponen, 11 koneksi, 2 region guardrail, 3 card); `codebase.html` untuk tampilan visual.
+- `.archify/architecture-regresi-codebase-20261221-133000/candidate.json` — graph arsitektur codebase (10 komponen, 11 koneksi, 2 region guardrail, 3 card); `codebase.html` untuk tampilan visual. Folder `.archify/` adalah artefak lokal yang di-ignore; regenerate dengan archify bila belum ada.
 - `context/project.md` — ringkasan tugas, data, pipeline, hasil, guardrail.
 - `context/laporan-docs/` — referensi tugas laporan.
 
