@@ -1,4 +1,4 @@
-# LAPORAN TUGAS BESAR KECERDASAN TIRUAN: KLASIFIKASI DETEKSI WEBSITE PHISHING
+# Klasifikasi URL Phishing Menggunakan Algoritma Random Forest Classifier Berdasarkan Karakteristik Fitur Web
 
 ## BAB 1 PENDAHULUAN
 
@@ -62,7 +62,7 @@ Dengan model terbaik (Random Forest):
 | Website Borderline (HTTPS meragukan, subdomain berlebih, trafik sedang) | `-1` | **Phishing** |
 
 ### 3.3 Apakah Error Sudah Cukup?
-Data tes memiliki **5.785 pola fitur unik** dari 11.054 baris; **5.269 baris (47,7%)** merupakan duplikat pola. Pada 2.211 baris tes, **1.436 baris** sudah pernah terlihat di data latih (*seen*) dan **775 baris (35,1%)** adalah pola baru (*unseen*).
+Dataset memiliki **5.785 pola fitur unik** dari 11.054 baris; **5.269 baris (47,7%)** merupakan duplikat pola. Pada 2.211 baris tes, **1.436 baris** sudah pernah terlihat di data latih (*seen*) dan **775 baris (35,1%)** adalah pola baru (*unseen*).
 
 Hasil pada pola baru menunjukkan model tidak sekadar menghafal: Random Forest mencapai **96,65%** dan SVM **95,35%** pada subset *unseen* (Dummy 41,42%). Error yang tersisa (sekitar 2,6% data tes, sebagian besar 39 phishing yang lolos) dinilai **sudah cukup** untuk tujuan tugas besar ini; tidak ada eksperimen tambahan wajib (menambah data, split berbeda, atau model lain) sebelum laporan final. Bila diperlukan perbaikan lanjutan, langkah tersebut ada di luar scope laporan ini.
 
