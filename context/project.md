@@ -41,6 +41,3 @@ Ringkasan fakta proyek dari `PRD.md`, kode, data, dan `output/laporan.md` (basis
 - `uv run python src/pipeline.py`
 - `uv run jupyter lab src/demo.ipynb`
 - Lingkungan resmi: UV (`uv.lock`), Python >=3.12,<3.13, dependensi di `pyproject.toml` (pandas, numpy, scikit-learn, matplotlib, seaborn, jupyterlab, ipykernel, nbconvert). Warning cache matplotlib/IPython non-fatal.
-
-## Status
-- VERIFIED: audit dan guardrails selesai lewat peta wayfinder #1 (6/6 keputusan final di GitHub Issues #1–#7) dan spec #8. `src/pipeline.py` dan `src/demo.ipynb` lulus verifikasi (exit 0, angka identik laporan); tidak ada perubahan kode yang dibutuhkan. Sisa gerbang: review akhir Owner (Checkpoint 2) dan keputusan commit. Audit berikutnya hanya jika ada perubahan dataset/hyperparameter/kode.
