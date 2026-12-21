@@ -4,7 +4,7 @@
 3. Data: Kaggle, Roboflow, etc. (Kredibel).
 
 # PROJECT SPEC & STATUS
-UNVERIFIED, Agent menerima codebase dari pekerjaan sebelumnya. Butuh audit dan guardrails kebutuhan tugas dari awal, bukan terima mentah progress saat ini.
+VERIFIED — audit dan guardrails selesai lewat peta wayfinder #1 (6/6 keputusan final di GitHub Issues #1–#7) dan spec #8; codebase (`src/pipeline.py`, `src/demo.ipynb`) lulus verifikasi (exit 0, angka identik laporan). Tidak ada perubahan kode yang dibutuhkan. Sisa gerbang: review akhir Owner (Checkpoint 2) dan keputusan commit. Audit berikutnya hanya jika ada perubahan dataset/hyperparameter/kode.
 - Terdapat beberapa PRD dan keputusan design yang sudah tersedia. Namun ingat, kita audit jujur bukan mengikuti mentah progressnya.
 Singe Source of Truth:
 1. Tema: Klasifikasi URL Phishing Menggunakan Algoritma Random Forest Classifier Berdasarkan Karakteristik Fitur Web
