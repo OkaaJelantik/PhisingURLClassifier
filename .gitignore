@@ -22,3 +22,6 @@ __pycache__/
 .scratch/
 .ruff_cache/
 .pytest_cache/
+
+# Artefak tahap workflow (tidak di-commit; configs/ tetap di-commit)
+artifacts/

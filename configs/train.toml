@@ -1,0 +1,29 @@
+# Konfigurasi workflow klasifikasi URL phishing.
+# Satu berkas ini adalah sumber tunggal parameter seluruh tahap.
+# Path relatif diresolusikan terhadap direktori kerja; jalankan dari akar repo.
+
+seed = 42
+
+[paths]
+raw_data = "dataset/phishing.csv"
+artifacts_dir = "artifacts"
+output_dir = "output"
+samples_csv = "samples/profiles.csv"
+
+[split]
+train = 0.70
+validation = 0.15
+test = 0.15
+
+[tuning]
+# GridSearchCV 5-fold terstratifikasi di data train (ADR 0004).
+cv_folds = 5
+
+[tuning.random_forest]
+n_estimators = [100, 200]
+max_depth = [10, 20, 30]
+min_samples_leaf = [1, 2]
+
+[tuning.svm]
+C = [0.1, 1.0, 10.0]
+gamma = ["scale", 0.01]

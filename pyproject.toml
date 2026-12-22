@@ -1,3 +1,7 @@
+[build-system]
+requires = ["uv_build>=0.8.0,<0.15.0"]
+build-backend = "uv_build"
+
 [project]
 name = "phishing-classification"
 version = "0.1.0"
@@ -13,3 +17,14 @@ dependencies = [
     "nbconvert",
 ]
 
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[tool.uv.build-backend]
+module-name = "phishing"
+module-root = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
