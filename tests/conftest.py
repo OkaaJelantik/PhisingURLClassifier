@@ -34,6 +34,24 @@ def make_frame(rows: list[dict[str, int]]) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=columns)
 
 
+def make_clean_frame(
+    n_phishing: int = 200, n_legitimate: int = 100
+) -> pd.DataFrame:
+    """Data bersih sintetis: setiap baris punya pola fitur unik."""
+    rows: list[dict[str, int]] = []
+    total = n_phishing + n_legitimate
+    for index in range(total):
+        label = -1 if index < n_phishing else 1
+        pattern = tuple(
+            1 if (index >> bit) & 1 else -1
+            for bit in range(len(FEATURE_COLUMNS))
+        )
+        row: dict[str, int] = dict(zip(FEATURE_COLUMNS, pattern))
+        row[TARGET_COLUMN] = label
+        rows.append(row)
+    return pd.DataFrame(rows, columns=[*FEATURE_COLUMNS, TARGET_COLUMN])
+
+
 @pytest.fixture
 def base_profile() -> tuple[int, ...]:
     return BASE_PROFILE
@@ -82,12 +100,13 @@ def write_config(
     artifacts_dir: Path,
     output_dir: Path | None = None,
     samples_csv: Path | None = None,
+    seed: int = 42,
     extra: str = "",
 ) -> Path:
     """Tulis konfigurasi TOML kecil untuk fixture tes."""
     output_dir = output_dir or (path.parent / "output")
     samples_csv = samples_csv or (path.parent / "profiles.csv")
-    text = f"""seed = 42
+    text = f"""seed = {seed}
 
 [paths]
 raw_data = "{raw_data.as_posix()}"

@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 from phishing.artifacts import read_json_artifact, sha256_file
-from conftest import write_config
+from conftest import make_clean_frame, write_config
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -124,3 +124,105 @@ def test_cli_rejects_invalid_config_with_nonzero_exit(
     )
     assert completed.returncode != 0
     assert "seed" in completed.stderr
+
+
+def test_cli_split_after_preprocess_forms_artifacts_and_manifest(
+    tmp_path: Path,
+) -> None:
+    raw = make_clean_frame(120, 60)
+    raw_path = tmp_path / "raw.csv"
+    raw.to_csv(raw_path, index=False)
+    artifacts_dir = tmp_path / "artifacts"
+    config_path = write_config(
+        tmp_path / "train.toml", raw_data=raw_path, artifacts_dir=artifacts_dir
+    )
+
+    before = run_cli(["--config", str(config_path), "preprocess"], cwd=tmp_path)
+    assert before.returncode == 0, before.stderr
+    completed = run_cli(["--config", str(config_path), "split"], cwd=tmp_path)
+
+    assert completed.returncode == 0, completed.stderr
+    assert "split selesai" in completed.stdout.lower()
+    assert "test terkunci" in completed.stdout.lower()
+
+    train_path = artifacts_dir / "train.csv"
+    validation_path = artifacts_dir / "validation.csv"
+    test_path = artifacts_dir / "test.csv"
+    summary_path = artifacts_dir / "split_summary.json"
+    for path in (train_path, validation_path, test_path, summary_path):
+        assert path.is_file()
+
+    train = pd.read_csv(train_path)
+    validation = pd.read_csv(validation_path)
+    test = pd.read_csv(test_path)
+    assert len(train) == 126
+    assert len(validation) == 27
+    assert len(test) == 27
+
+    features = [column for column in raw.columns if column != "class"]
+    pattern_sets = [
+        {tuple(row) for row in part[features].itertuples(index=False, name=None)}
+        for part in (train, validation, test)
+    ]
+    assert pattern_sets[0].isdisjoint(pattern_sets[1])
+    assert pattern_sets[0].isdisjoint(pattern_sets[2])
+    assert pattern_sets[1].isdisjoint(pattern_sets[2])
+
+    summary = read_json_artifact(summary_path)
+    assert summary["seed"] == 42
+    assert summary["ratios"] == {"train": 0.7, "validation": 0.15, "test": 0.15}
+
+    manifest = read_json_artifact(artifacts_dir / "manifest.json")
+    assert "preprocess" in manifest["stages"]
+    assert "split" in manifest["stages"]
+    split_stage = manifest["stages"]["split"]
+    assert split_stage["seed"] == 42
+    assert split_stage["ratios"] == {"train": 0.7, "validation": 0.15, "test": 0.15}
+    fingerprints = {
+        entry["path"]: entry["sha256"] for entry in split_stage["artifacts"]
+    }
+    for filename, path in (
+        ("train.csv", train_path),
+        ("validation.csv", validation_path),
+        ("test.csv", test_path),
+        ("split_summary.json", summary_path),
+    ):
+        assert fingerprints[filename] == sha256_file(path)
+
+
+def test_cli_split_is_deterministic_across_runs(tmp_path: Path) -> None:
+    raw = make_clean_frame(80, 40)
+    raw_path = tmp_path / "raw.csv"
+    raw.to_csv(raw_path, index=False)
+    artifacts_dir = tmp_path / "artifacts"
+    config_path = write_config(
+        tmp_path / "train.toml", raw_data=raw_path, artifacts_dir=artifacts_dir
+    )
+    assert run_cli(
+        ["--config", str(config_path), "preprocess"], cwd=tmp_path
+    ).returncode == 0
+
+    first = run_cli(["--config", str(config_path), "split"], cwd=tmp_path)
+    assert first.returncode == 0, first.stderr
+    hashes = {
+        name: sha256_file(artifacts_dir / name)
+        for name in ("train.csv", "validation.csv", "test.csv")
+    }
+    second = run_cli(["--config", str(config_path), "split"], cwd=tmp_path)
+    assert second.returncode == 0, second.stderr
+    assert {
+        name: sha256_file(artifacts_dir / name)
+        for name in ("train.csv", "validation.csv", "test.csv")
+    } == hashes
+
+
+def test_cli_split_without_preprocess_fails_cleanly(tmp_path: Path) -> None:
+    config_path = write_config(
+        tmp_path / "train.toml",
+        raw_data=tmp_path / "raw.csv",
+        artifacts_dir=tmp_path / "artifacts",
+    )
+    completed = run_cli(["--config", str(config_path), "split"], cwd=tmp_path)
+
+    assert completed.returncode != 0
+    assert "preprocess" in completed.stderr.lower()
