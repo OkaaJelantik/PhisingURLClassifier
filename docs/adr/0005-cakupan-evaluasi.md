@@ -1,0 +1,3 @@
+# Cakupan evaluasi: CV, ROC-AUC, McNemar, feature importance; tanpa seen/unseen
+
+Setelah dedupe pola fitur, setiap pola test otomatis tidak pernah terlihat di train, sehingga diagnostik seen/unseen kehilangan makna dan dihapus. Evaluasi akhir mempertahankan 5-fold CV di train, ROC-AUC, feature importance Random Forest, dan McNemar sebagai analisis post-hoc deskriptif antara Random Forest dan SVM pada test. Skrip `output/analisis_tambahan.py` dilebur ke tahap evaluasi lalu dihapus karena menduplikasi load/split/train. Alternatif mempertahankan skrip terpisah ditolak karena logika training bercabang dua.

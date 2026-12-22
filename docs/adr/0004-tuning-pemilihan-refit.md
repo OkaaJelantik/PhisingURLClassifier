@@ -1,0 +1,3 @@
+# Tuning di train, pemilihan di validation, refit di train+val
+
+Model kandidat (Dummy, Random Forest, SVM) di-tuning dengan `GridSearchCV` 5-fold terstratifikasi di data latih: Random Forest (`n_estimators`, `max_depth`, `min_samples_leaf`) dan SVM (`C`, `gamma`). Model terpilih ditentukan oleh F1 kelas phishing di data validation, dengan accuracy sebagai tie-break; seluruh metrik tetap dilaporkan. Setelah terpilih, konfigurasi terbaik di-refit pada gabungan train+validation, lalu dievaluasi sekali di test. Alternatif memilih model langsung di test ditolak karena test ikut mengarahkan keputusan; memilih berdasarkan accuracy saja ditolak karena kelas phishing adalah target utama.
