@@ -41,9 +41,17 @@ Model kandidat dengan performa validasi terbaik yang dikunci sebelum evaluasi te
 _Avoid_: model terbaik, best model
 
 **Artefak tahap**:
-Keluaran yang ditulis sebuah tahap dan dibaca tahap berikutnya, tersimpan di luar data mentah.
+Keluaran yang ditulis sebuah tahap dan dibaca tahap berikutnya, tersimpan di `artifacts/` di luar data mentah, misalnya `preprocessed.csv`, `train.csv`, `validation.csv`, `test.csv`, `evaluate_metrics.json`, dan `predictions.csv`; plot evaluasi ditulis ke `output/`.
 _Avoid_: output, hasil sementara
 
 **Manifest run**:
-Catatan satu eksekusi workflow yang memuat konfigurasi, seed, versi, dan sidik jari artefak.
+Catatan satu eksekusi workflow di `artifacts/manifest.json` yang memuat konfigurasi, seed, versi, dan sidik jari artefak.
 _Avoid_: log, metadata, laporan run
+
+**Profil sampel**:
+Baris pada `samples/profiles.csv` berisi kolom identitas `profile` dan 30 fitur; kolom `class` opsional dipakai sebagai `true_class`. Saat ini tiga profil: `Phising32Source` (`-1`), `ISA` (`1`), dan `phishunt` (`-1`).
+_Avoid_: data baru sintetis, sampel palsu
+
+**Hasil prediksi**:
+Artefak `artifacts/predictions.csv` dengan kolom `profile`, `true_class`, `predicted_code`, `predicted_label`, dan `correct`.
+_Avoid_: output model, tebakan

@@ -1,43 +1,85 @@
 # Klasifikasi URL Phishing dengan Random Forest
 
-Klasifikasi biner untuk membedakan situs **Phishing (`-1`)** dan **Legitimate (`1`)** berdasarkan 30 fitur karakteristik web. Proyek ini mengadaptasi 7 tahap skrip referensi `regresi3.py` menjadi pipeline scikit-learn yang reproducible, dilengkapi notebook demo, evaluasi, dan visualisasi.
+Klasifikasi biner untuk membedakan situs **Phishing (`-1`)** dan **Legitimate (`1`)** berdasarkan 30 fitur karakteristik web. Proyek ini mengadaptasi alur skrip referensi `regresi3.py` menjadi workflow Machine Learning lima tahap yang reproducible, dikelola paket Python `src/phishing/`, satu berkas konfigurasi `configs/train.toml`, CLI `python -m phishing`, dan notebook demo yang memanggil library yang sama.
 
 > [!NOTE]
-> Proyek mata kuliah Kecerdasan Tiruan (semester 3). Spesifikasi, success criteria, dan guardrail proyek ada di [`PRD.md`](PRD.md).
+> Proyek mata kuliah Kecerdasan Tiruan (semester 3). Spesifikasi, success criteria, dan guardrail proyek ada di [`PRD.md`](PRD.md). Istilah domain ada di [`GLOSSARY.md`](GLOSSARY.md) dan keputusan arsitektur di [`docs/adr/`](docs/adr/).
 
 ## Hasil Utama
 
-Random Forest terpilih sebagai model terbaik dan mengungguli baseline Dummy secara konsisten, termasuk pada pola fitur yang belum pernah terlihat saat pelatihan.
+Workflow final memakai `seed=42`, dedupe pola fitur, dan split 70/15/15 terstratifikasi. Data mentah 11.054 baris menjadi 5.772 baris data bersih; test terkunci berisi 866 baris dan dievaluasi sekali.
 
-| Model | Akurasi Test | 5-Fold CV | Unseen Patterns |
-| --- | ---: | ---: | ---: |
-| **Random Forest** (terbaik) | **97,38%** | 97,09% ± 0,31% | **96,65%** |
-| SVM (SVC, RBF) | 96,02% | 94,59% ± 0,77% | 95,35% |
-| Baseline Dummy | 55,72% | — | 41,42% |
+Random Forest terpilih di validation dan menjadi model terpilih untuk evaluasi test.
+
+| Model | F1 phishing (validation) | Accuracy (validation) |
+| --- | ---: | ---: |
+| **Random Forest** (terpilih) | **0,9581** | **0,9573** |
+| SVM (RBF) | 0,9562 | 0,9550 |
+| Baseline Dummy | 0,6799 | 0,5150 |
+
+Evaluasi akhir model terpilih pada test terkunci (`n = 866`, 446 phishing / 420 legitimate):
+
+| Metrik | Nilai |
+| --- | ---: |
+| Accuracy | **95,73%** (Wilson 95% CI 94,17–96,88%) |
+| Precision phishing | 96,16% |
+| Recall phishing | 95,52% |
+| F1 phishing | 95,84% |
+| F1 macro | 95,72% |
+| Precision / recall / F1 legitimate | 95,27% / 95,95% / 95,61% |
+| Confusion matrix (baris aktual `[-1, 1]`, kolom prediksi `[-1, 1]`) | `[[426, 20], [17, 403]]` |
+| 5-fold CV accuracy di train | 95,77% ± 0,56% |
+| 5-fold CV F1 phishing di train | 95,87% ± 0,53% |
+| ROC-AUC phishing | 0,9930 (RF) / 0,9931 (SVM) |
+| McNemar post-hoc RF vs SVM (phishing) | b=4, c=7, p=0,5465 |
+
+Fitur paling berpengaruh pada Random Forest: `HTTPS` (0,3238), `AnchorURL` (0,2430), `SubDomains` (0,0560); jumlah importance 10 fitur teratas adalah 0,8590.
 
 ![Confusion matrix Random Forest](output/confusion_matrix_best.png)
 
 ![Perbandingan akurasi Random Forest vs SVM](output/model_comparison.png)
+
+![Feature importance Random Forest](output/feature_importance.png)
 
 ## Struktur Proyek
 
 ```text
 .
 ├── src/
-│   ├── pipeline.py          # Pipeline utama: load, split, train, evaluasi, prediksi, plot
-│   └── demo.ipynb           # Notebook demo 7 tahap dengan fungsi yang sama
+│   ├── phishing/
+│   │   ├── __init__.py      # metadata paket
+│   │   ├── __main__.py      # entry point python -m phishing
+│   │   ├── cli.py           # CLI: subcommand per tahap + run
+│   │   ├── config.py        # pemuatan & validasi configs/train.toml
+│   │   ├── artifacts.py     # tulis/baca artefak + sidik jari SHA-256
+│   │   ├── manifest.py      # manifest run
+│   │   ├── preprocess.py    # validasi skema + dedupe pola fitur
+│   │   ├── split.py         # split 70/15/15 terstratifikasi
+│   │   ├── train.py         # tuning, seleksi validation, refit train+val
+│   │   ├── evaluate.py      # evaluasi test terkunci + plot
+│   │   ├── predict.py       # prediksi profil sampel dari CSV
+│   │   └── run.py           # orkestrasi run + self-check
+│   └── demo.ipynb           # notebook demo memakai library phishing
+├── configs/
+│   └── train.toml           # sumber tunggal parameter workflow
 ├── dataset/
-│   └── phishing.csv         # Dataset read-only (11.054 baris, 30 fitur)
+│   └── phishing.csv         # dataset read-only (11.054 baris, 30 fitur)
+├── samples/
+│   └── profiles.csv         # 3 profil sampel untuk tahap predict
+├── artifacts/               # artefak tahap + manifest (tidak di-commit)
 ├── output/
-│   ├── laporan.md           # Laporan sederhana (3 bab)
 │   ├── confusion_matrix_best.png
 │   ├── model_comparison.png
+│   ├── feature_importance.png
+│   ├── laporan.md           # laporan tugas (out of scope sesi development)
 │   └── panduan_proyek_phishing.docx
-├── context/                 # Ringkasan proyek dan referensi laporan (on-demand)
-├── docs/agents/             # Panduan issue tracker, triage label, domain docs
-├── regresi3.py              # Skrip referensi dosen (read-only)
-├── PRD.md                   # Spesifikasi dan guardrail
-├── AGENTS.md                # Panduan kerja agen di repositori ini
+├── tests/                   # pytest: invariant unit + e2e CLI
+├── docs/adr/                # keputusan arsitektur 0001–0009
+├── docs/agents/             # panduan issue tracker, triage label, domain docs
+├── regresi3.py              # skrip referensi dosen (read-only)
+├── PRD.md
+├── GLOSSARY.md
+├── AGENTS.md
 ├── pyproject.toml
 └── uv.lock
 ```
@@ -49,13 +91,25 @@ Random Forest terpilih sebagai model terbaik dan mengungguli baseline Dummy seca
 - [uv](https://docs.astral.sh/uv/)
 - Python `>=3.12,<3.13` (dikelola oleh uv)
 
-### Menjalankan Pipeline
+### Menjalankan Workflow
 
 ```bash
-uv run python src/pipeline.py
+uv run python -m phishing run
 ```
 
-Perintah ini memuat dataset, menjalankan split 80/20, melatih tiga model, mengevaluasi, memprediksi 3 profil sampel, menyimpan plot ke `output/`, lalu menjalankan self-check. Jika berhasil, baris terakhir output adalah `ALL SELF-CHECKS PASSED`.
+Perintah ini menjalankan lima tahap berurutan (`preprocess` → `split` → `train` → `evaluate` → `predict`), menulis artefak ke `artifacts/`, menulis plot ke `output/`, memperbarui `artifacts/manifest.json`, lalu menjalankan self-check 13 invariant eksekusi penuh. Jika berhasil, exit code 0 dan baris terakhir output menyatakan run end-to-end selesai dengan self-check lulus.
+
+Tahap juga bisa dijalankan terpisah:
+
+```bash
+uv run python -m phishing preprocess
+uv run python -m phishing split
+uv run python -m phishing train
+uv run python -m phishing evaluate
+uv run python -m phishing predict
+```
+
+Setiap subcommand menerima `--config`/`-c` (default `configs/train.toml`). Tahap membaca artefak tahap sebelumnya di `artifacts/`.
 
 ### Menjalankan Notebook Demo
 
@@ -63,60 +117,105 @@ Perintah ini memuat dataset, menjalankan split 80/20, melatih tiga model, mengev
 uv run jupyter lab src/demo.ipynb
 ```
 
-Notebook memanggil fungsi yang sama dengan `src/pipeline.py` dan cocok untuk demonstrasi bertahap.
+Notebook mengimpor library `phishing` yang sama dengan CLI, memakai `configs/train.toml`, dan membaca artefak hasil `run`. Untuk menjalankan ulang seluruh workflow dari notebook, ubah `RUN_WORKFLOW = True` agar sel memanggil `run_all(config)` (jalur yang sama dengan `python -m phishing run`).
+
+### Menjalankan Tes
+
+```bash
+uv run pytest -q
+```
+
+Tes memeriksa invariant unit (dedupe, split, config, prediksi) dan e2e CLI dengan fixture kecil; tidak ada assertion terhadap angka accuracy tertentu.
 
 > [!TIP]
 > Lingkungan resmi proyek adalah uv (`uv.lock`). Warning cache Matplotlib/IPython saat pertama kali jalan bersifat non-fatal.
 
-## Pipeline
+## Alur Lima Tahap
 
-`src/pipeline.py` mengikuti 7 tahap skrip referensi:
+Semua tahap dipanggil oleh `phishing.run.run_all(config)` dan bisa juga dijalankan lewat subcommand CLI.
 
-1. **Muat data** — `load_and_split()` membaca `dataset/phishing.csv` tanpa mengubahnya, membuang kolom `Index` (potensi leakage), dan memisahkan 30 fitur dari target `class`.
-2. **Split** — 80/20 terstratifikasi dengan `random_state=42` → 8.843 latih / 2.211 tes.
-3. **Latih model** — `build_models()` menyiapkan baseline `DummyClassifier(strategy="most_frequent")`, `RandomForestClassifier(n_estimators=100)`, dan `Pipeline(StandardScaler(), SVC(kernel="rbf"))`.
-4. **Evaluasi** — `evaluate_models()` menghitung akurasi test, precision/recall/F1 kelas phishing, confusion matrix, 5-fold `StratifiedKFold`, overfit gap, serta akurasi terpisah untuk pola yang **seen** dan **unseen** di data latih.
-5. **Pemilihan model** — model terbaik dipilih dari Random Forest dan SVM berdasarkan `(accuracy, f1_phishing)`.
-6. **Prediksi sampel baru** — `predict_new_samples()` menguji 3 profil sintetis: aman, phishing tipikal, dan borderline.
-7. **Visualisasi** — `save_plots()` menulis `output/confusion_matrix_best.png` dan `output/model_comparison.png`.
+1. **Preprocessing** (`phishing.preprocess.run_preprocess`) — memvalidasi skema data mentah (kolom wajib, 30 fitur numerik `{-1, 0, 1}`, target `class` `{-1, 1}`, tanpa missing value), membuang kolom `Index`, lalu melakukan dedupe per pola fitur dengan suara terbanyak dan membuang pola seri. Data mentah tidak diubah. Keluaran: `artifacts/preprocessed.csv`, `artifacts/preprocess_summary.json`.
+2. **Split** (`phishing.split.run_split`) — membagi data bersih secara terstratifikasi dan deterministik 70% train / 15% validation / 15% test dengan seed dari konfigurasi, tanpa pola fitur yang berbagi antar-himpunan. Test dikunci sampai evaluasi akhir. Keluaran: `artifacts/train.csv`, `artifacts/validation.csv`, `artifacts/test.csv`, `artifacts/split_summary.json`.
+3. **Training** (`phishing.train.run_train`) — menyiapkan kandidat Dummy (`most_frequent`), Random Forest, dan SVM RBF (`StandardScaler` di dalam pipeline); melakukan `GridSearchCV` 5-fold terstratifikasi di train; memilih model berdasarkan F1 kelas phishing di validation (accuracy sebagai tie-break); me-refit konfigurasi terbaik di train+validation. Test tidak dibaca. Keluaran: `artifacts/model_rf.joblib`, `artifacts/model_svm.joblib`, `artifacts/model_selected.joblib`, `artifacts/best_params.json`, `artifacts/train_summary.json`.
+4. **Evaluasi** (`phishing.evaluate.run_evaluate`) — mengevaluasi model terpilih sekali pada test terkunci: accuracy, precision, recall, F1 per kelas, macro, classification report, confusion matrix, dan Wilson 95% CI; 5-fold CV di train, ROC-AUC, McNemar post-hoc RF vs SVM, serta feature importance Random Forest. Keluaran: `artifacts/evaluate_metrics.json` dan `output/confusion_matrix_best.png`, `output/model_comparison.png`, `output/feature_importance.png`.
+5. **Prediksi** (`phishing.predict.run_predict`) — membaca minimal 3 profil dari `samples/profiles.csv`, memakai `model_selected.joblib`, lalu menulis `artifacts/predictions.csv` (kolom `profile`, `true_class`, `predicted_code`, `predicted_label`, `correct`) dan `artifacts/predict_summary.json`.
+
+Orkestrasi `run` membersihkan `artifacts/manifest.json` lewat `start_manifest`, menambahkan entri tiap tahap lewat `record_stage`, dan menutup dengan `run_self_check` (13 cek: metadata manifest, urutan lima tahap, artefak + sidik jari, test terkunci saat training, kelengkapan metrik, konsistensi model terpilih, konsistensi metrik manifest, validitas prediksi, dan provenance data). Bila satu tahap gagal, tahap lanjutan tidak dijalankan dan CLI mengembalikan exit code non-nol.
+
+Setiap tahap menulis artefak secara atomik dan mencatat manifest run di `artifacts/manifest.json`: versi manifest, versi paket, versi Python, seed, path dan hash konfigurasi, isi konfigurasi, serta daftar tahap dengan waktu selesai dan daftar artefak (path, SHA-256, ukuran).
+
+## Konfigurasi
+
+`configs/train.toml` adalah sumber tunggal parameter workflow:
+
+- `seed = 42`
+- `[paths]`: `raw_data`, `artifacts_dir`, `output_dir`, `samples_csv`
+- `[split]`: `train = 0.70`, `validation = 0.15`, `test = 0.15`
+- `[tuning]`: `cv_folds = 5`
+- `[tuning.random_forest]`: `n_estimators = [100, 200]`, `max_depth = [10, 20, 30]`, `min_samples_leaf = [1, 2]`
+- `[tuning.svm]`: `C = [0.1, 1.0, 10.0]`, `gamma = ["scale", 0.01]`
+
+Path relatif di konfigurasi diresolusikan terhadap direktori kerja; jalankan CLI dari akar repositori. Parameter terbaik hasil run: Random Forest `classifier__n_estimators=100`, `classifier__max_depth=20`, `classifier__min_samples_leaf=1`; SVM `classifier__C=10.0`, `classifier__gamma="scale"`.
+
+## Artefak dan Output
+
+`artifacts/` tidak di-commit (lihat `.gitignore`) dan dapat dibangun ulang dengan satu perintah `run`:
+
+| Berkas | Isi |
+| --- | --- |
+| `artifacts/preprocessed.csv` | data bersih: 30 fitur + `class`, satu baris per pola fitur |
+| `artifacts/preprocess_summary.json` | jumlah baris/pola, duplikat, pola konflik, pola seri, distribusi kelas, SHA-256 data mentah |
+| `artifacts/train.csv`, `validation.csv`, `test.csv` | himpunan hasil split 70/15/15 |
+| `artifacts/split_summary.json` | rasio, seed, jumlah baris/kelas, hash sumber, status test terkunci |
+| `artifacts/model_rf.joblib`, `model_svm.joblib` | model kandidat RF dan SVM terbaik (refit train+validation) |
+| `artifacts/model_selected.joblib` | model terpilih untuk evaluasi dan prediksi |
+| `artifacts/best_params.json` | parameter terbaik tiap kandidat dan model terpilih |
+| `artifacts/train_summary.json` | ringkasan tuning, pemilihan, `test_read=false` |
+| `artifacts/evaluate_metrics.json` | metrik test, classification report, confusion matrix, CV, ROC-AUC, McNemar, feature importance |
+| `artifacts/predictions.csv` | hasil prediksi profil sampel |
+| `artifacts/predict_summary.json` | ringkasan input, model, dan ketepatan prediksi |
+| `artifacts/manifest.json` | manifest run: konfigurasi, seed, versi, sidik jari artefak |
+| `output/confusion_matrix_best.png` | confusion matrix model terpilih pada test |
+| `output/model_comparison.png` | perbandingan accuracy RF vs SVM |
+| `output/feature_importance.png` | feature importance Random Forest |
 
 ## Dataset
 
 `dataset/phishing.csv` bersifat **read-only** dan tidak boleh diubah. Karakteristiknya:
 
 - 11.054 baris, 30 fitur numerik diskrit bernilai `{-1, 0, 1}`, target `class` (`-1` Phishing / `1` Legitimate).
-- 0 missing value; distribusi 6.157 Legitimate (55,70%) dan 4.897 Phishing (44,30%).
-- 5.785 pola fitur unik; 5.269 baris (47,7%) berbagi pola yang sama dengan baris lain, dan 64 pola muncul dengan label berbeda.
-- Data tes berisi 1.436 pola seen dan 775 pola unseen (35,1%).
+- 0 missing value; distribusi mentah 6.157 Legitimate (55,70%) dan 4.897 Phishing (44,30%).
+- 5.785 pola fitur unik; 5.269 baris (47,7%) berbagi pola yang sama dengan baris lain; 64 pola konflik label (357 baris) dan 13 pola seri.
+
+Setelah preprocessing: 5.772 baris data bersih (2.972 phishing / 2.800 legitimate). Setelah split: 4.040 train (2.080 phishing / 1.960 legitimate), 866 validation (446 / 420), 866 test (446 / 420).
 
 Dataset berasal dari UCI Machine Learning Repository *Phishing Websites* ([DOI 10.24432/C51W2X](https://doi.org/10.24432/C51W2X), CC BY 4.0), didistribusikan melalui Kaggle `eswarchandt/phishing-website-detector` (versi 3). Berkas di repo ini merupakan turunan langsung dari versi Kaggle tersebut.
 
-## Evaluasi
+## Prediksi 3 Profil Sampel
 
-- **Split 80/20** dengan stratifikasi menjaga proporsi kelas; `random_state=42` membuat hasil dapat direproduksi.
-- **5-fold StratifiedKFold** memberi estimasi performa yang tidak bergantung pada satu split.
-- **Unseen patterns** memeriksa apakah model hanya menghafal kombinasi fitur yang sudah ada di data latih.
-- **Overfit gap** = rata-rata akurasi train − rata-rata akurasi CV. Random Forest: 99,10% vs 97,09%, gap 0,0200.
-- **Confusion matrix Random Forest** (baris aktual `[-1, 1]`, kolom prediksi `[-1, 1]`): `[[940, 39], [19, 1213]]`.
+`samples/profiles.csv` berisi tiga profil dengan pola fitur lengkap; `class` dipakai sebagai `true_class` untuk memeriksa hasil.
 
-### Prediksi 3 Profil Sampel
+| Profil | `true_class` | `predicted_code` | `predicted_label` | `correct` |
+| --- | ---: | ---: | --- | --- |
+| `Phising32Source` | `-1` | `-1` | Phishing | yes |
+| `ISA` | `1` | `1` | Legitimate | yes |
+| `phishunt` | `-1` | `1` | Legitimate | no |
 
-| Profil | Kode | Label |
-| --- | ---: | --- |
-| Website Aman (HTTPS valid, domain tua, trafik tinggi) | `1` | Legitimate |
-| Website Phishing Tipikal (IP di URL, tanpa HTTPS, domain baru, anchor mencurigakan) | `-1` | Phishing |
-| Website Borderline (HTTPS meragukan, subdomain berlebih, trafik sedang) | `-1` | Phishing |
+Model terpilih memprediksi benar 2 dari 3 profil; `phishunt` adalah kasus borderline yang salah diklasifikasikan sebagai Legitimate.
 
 ## Batasan dan Catatan
 
-- Dataset mengandung duplikasi pola dan label yang bertentangan, sehingga akurasi di atas 99% tidak realistis; error sekitar 2–4% sudah cukup untuk kebutuhan proyek ini.
-- 35,1% data tes adalah kombinasi fitur yang tidak ada di data latih; performa pada bagian ini dilaporkan terpisah sebagai indikator generalisasi.
-- Ruang lingkup sengaja dibatasi: tanpa deep learning (TensorFlow/PyTorch) dan tanpa web/GUI (Streamlit/Flask); hanya dependensi dasar di `pyproject.toml`.
+- Dataset mengandung duplikasi pola dan label yang bertentangan (64 pola konflik label); setelah dedupe per pola fitur dan split tanpa berbagi pola, accuracy test 95,73% adalah angka generalisasi yang wajar, bukan hafalan pola.
+- Diagnostik *seen/unseen* sengaja dihapus: setelah dedupe, setiap pola test otomatis belum pernah terlihat di train, sehingga diagnostik tersebut tidak bermakna (ADR 0005).
+- Ruang lingkup sengaja dibatasi: tanpa deep learning (TensorFlow/PyTorch) dan tanpa web/GUI (Streamlit/Flask). Dependensi dasar ada di `pyproject.toml`, termasuk `jupyterlab`, `ipykernel`, dan `nbconvert` untuk notebook demo; `pytest` hanya dev dependency.
+- `src/pipeline.py` lama sudah dipensiunkan dan dihapus; satu-satunya jalur eksekusi adalah paket `src/phishing/` yang dipakai CLI, notebook, dan tes (ADR 0009).
 - `output/laporan.md` adalah laporan tugas; sesi pengembangan tidak mengubah laporan kecuali diminta secara eksplisit.
 
 ## Dokumentasi
 
 - [`PRD.md`](PRD.md) — spesifikasi, success criteria, guardrail, checkpoint.
-- [`context/project.md`](context/project.md) — ringkasan fakta proyek dan hasil.
+- [`GLOSSARY.md`](GLOSSARY.md) — istilah domain.
+- [`docs/adr/`](docs/adr/) — keputusan arsitektur (ADR 0001–0009).
+- [`context/project.md`](context/project.md) — ringkasan fakta proyek dan hasil (on-demand).
 - [`AGENTS.md`](AGENTS.md) — panduan kerja agen dan aturan graph arsitektur.
 - [`docs/agents/`](docs/agents/) — konvensi issue tracker, triage label, dan domain docs.
