@@ -1,7 +1,7 @@
 """Command line interface ``python -m phishing``.
 
-Subcommand yang tersedia saat ini: ``preprocess`` dan ``split``. Tiket
-berikutnya menambahkan ``train``, ``evaluate``, ``predict``, dan ``run`` pada
+Subcommand yang tersedia saat ini: ``preprocess``, ``split``, dan ``train``.
+Tiket berikutnya menambahkan ``evaluate``, ``predict``, dan ``run`` pada
 parser yang sama.
 """
 
@@ -18,6 +18,7 @@ from .config import DEFAULT_CONFIG_PATH, Config, ConfigError, load_config
 from .manifest import ManifestError
 from .preprocess import SchemaError, run_preprocess
 from .split import SplitError, run_split
+from .train import TrainError, run_train
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -62,6 +63,18 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"berkas konfigurasi TOML (default: {DEFAULT_CONFIG_PATH})",
     )
     split_parser.set_defaults(handler=_handle_split)
+
+    train_parser = subparsers.add_parser(
+        "train",
+        help="tuning GridSearchCV, pilih model di validation, refit train+val",
+    )
+    train_parser.add_argument(
+        "--config",
+        "-c",
+        default=argparse.SUPPRESS,
+        help=f"berkas konfigurasi TOML (default: {DEFAULT_CONFIG_PATH})",
+    )
+    train_parser.set_defaults(handler=_handle_train)
     return parser
 
 
@@ -114,6 +127,44 @@ def _handle_split(config: Config) -> int:
     return 0
 
 
+def _handle_train(config: Config) -> int:
+    result = run_train(config)
+    summary = result.summary
+    rows = summary["rows"]
+    selection = summary["selection"]
+    print("Tahap training selesai (test tidak dibaca; tetap terkunci).")
+    print(
+        f"  Data        : train={rows['train']} baris, "
+        f"validation={rows['validation']} baris, "
+        f"refit={rows['train_validation']} baris"
+    )
+    print(
+        f"  Tuning      : GridSearchCV {summary['cv_folds']}-fold "
+        f"terstratifikasi, seed={summary['seed']}, "
+        f"metrik={selection['metric']} (tie-break {selection['tie_break']})"
+    )
+    for name in ("random_forest", "svm", "dummy"):
+        metrics = summary["models"][name]["validation"]
+        print(
+            f"  {name:<12}: validation F1(phishing)="
+            f"{metrics['f1_phishing']:.4f}, accuracy={metrics['accuracy']:.4f}"
+        )
+    selected = selection["selected_model"]
+    selected_metrics = summary["models"][selected]["validation"]
+    print(
+        f"  Terpilih    : {selected} "
+        f"(F1={selected_metrics['f1_phishing']:.4f}, "
+        f"accuracy={selected_metrics['accuracy']:.4f})"
+    )
+    print(f"  Model       : {result.selected_model_path}")
+    print(f"  Model RF    : {result.rf_model_path}")
+    print(f"  Model SVM   : {result.svm_model_path}")
+    print(f"  Parameter   : {result.best_params_path}")
+    print(f"  Ringkasan   : {result.summary_path}")
+    print(f"  Manifest    : {result.manifest_path}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Jalankan CLI dan kembalikan exit code (0 sukses, non-nol gagal)."""
     parser = build_parser()
@@ -125,6 +176,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ConfigError,
         SchemaError,
         SplitError,
+        TrainError,
         ManifestError,
         FileNotFoundError,
         OSError,
