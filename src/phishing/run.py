@@ -1,0 +1,596 @@
+"""Orkestrasi ``run`` end-to-end dan self-check invariant.
+
+``python -m phishing run`` menjalankan lima tahap berurutan dalam satu proses:
+
+    preprocess -> split -> train -> evaluate -> predict
+
+Setiap tahap menulis artefaknya sendiri secara atomik dan menambahkan entri ke
+satu manifest run (``artifacts/manifest.json``). Sebelum tahap pertama, manifest
+dibersihkan dengan :func:`phishing.manifest.start_manifest` sehingga run yang
+gagal di tengah tidak mewarisi entri tahap lanjutan dari run sebelumnya.
+
+Setelah kelima tahap selesai, :func:`run_self_check` memverifikasi invariant
+eksekusi penuh dan melempar :class:`SelfCheckError` (turunan ``ValueError``)
+bila ada yang gagal; CLI menangkapnya dan mengembalikan exit code 1.
+
+Invariant yang diperiksa self-check:
+
+* manifest memuat metadata run (versi, seed, ``config_sha256``) yang cocok
+  dengan konfigurasi yang dijalankan;
+* manifest memuat tepat lima tahap berurutan;
+* setiap artefak yang dicatat manifest ada, tidak kosong, ukuran dan
+  sidik jari SHA-256-nya cocok, dan artefak wajib tiap tahap tercatat;
+* training tidak membaca test (``test_read=false``, ``test_locked=true``);
+* evaluasi membaca test (``test_read=true``) dan metriknya memuat kunci wajib
+  (accuracy, precision, recall, F1, classification report, confusion matrix,
+  CV, ROC-AUC, McNemar, feature importance);
+* model terpilih konsisten antara ringkasan training, metrik evaluasi, dan
+  manifest;
+* artefak prediksi memuat minimal tiga profil dengan kode ``{-1, 1}``;
+* data mentah dan artefak data bersih tidak berubah sidik jarinya selama run.
+
+Menjalankan ulang ``run`` dengan konfigurasi yang sama menulis manifest baru
+(entri tahap dan ``finished_at`` baru) sambil menimpa artefak tahap secara
+atomik; artefak run sebelumnya tetap valid sampai ditimpa.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .artifacts import read_csv_artifact, read_json_artifact, sha256_file
+from .config import Config
+from .evaluate import (
+    METRICS_FILENAME as EVALUATE_METRICS_FILENAME,
+    PLOT_CONFUSION_MATRIX,
+    PLOT_FEATURE_IMPORTANCE,
+    PLOT_MODEL_COMPARISON,
+    EvaluateResult,
+    run_evaluate,
+)
+from .manifest import (
+    MANIFEST_FILENAME,
+    MANIFEST_VERSION,
+    config_sha256,
+    load_manifest,
+    start_manifest,
+)
+from .predict import (
+    PREDICTED_CODE_COLUMN,
+    PREDICTIONS_FILENAME,
+    SUMMARY_FILENAME as PREDICT_SUMMARY_FILENAME,
+    PredictResult,
+    run_predict,
+)
+from .preprocess import (
+    CLEAN_DATA_FILENAME,
+    SUMMARY_FILENAME as PREPROCESS_SUMMARY_FILENAME,
+    PreprocessResult,
+    run_preprocess,
+)
+from .split import (
+    TEST_FILENAME,
+    TRAIN_FILENAME,
+    VALIDATION_FILENAME,
+    SUMMARY_FILENAME as SPLIT_SUMMARY_FILENAME,
+    SplitResult,
+    run_split,
+)
+from .train import (
+    BEST_PARAMS_FILENAME,
+    RF_MODEL_FILENAME,
+    SELECTED_MODEL_FILENAME,
+    SUMMARY_FILENAME as TRAIN_SUMMARY_FILENAME,
+    SVM_MODEL_FILENAME,
+    TrainResult,
+    run_train,
+)
+
+STAGE_ORDER: tuple[str, ...] = (
+    "preprocess",
+    "split",
+    "train",
+    "evaluate",
+    "predict",
+)
+
+# Artefak wajib tiap tahap. Path relatif terhadap ``artifacts_dir`` kecuali
+# plot evaluasi yang berada di ``output_dir``.
+REQUIRED_ARTIFACTS: dict[str, tuple[str, ...]] = {
+    "preprocess": (CLEAN_DATA_FILENAME, PREPROCESS_SUMMARY_FILENAME),
+    "split": (
+        TRAIN_FILENAME,
+        VALIDATION_FILENAME,
+        TEST_FILENAME,
+        SPLIT_SUMMARY_FILENAME,
+    ),
+    "train": (
+        SELECTED_MODEL_FILENAME,
+        RF_MODEL_FILENAME,
+        SVM_MODEL_FILENAME,
+        BEST_PARAMS_FILENAME,
+        TRAIN_SUMMARY_FILENAME,
+    ),
+    "evaluate": (EVALUATE_METRICS_FILENAME,),
+    "predict": (PREDICTIONS_FILENAME, PREDICT_SUMMARY_FILENAME),
+}
+
+EVALUATE_PLOTS: tuple[str, ...] = (
+    PLOT_CONFUSION_MATRIX,
+    PLOT_MODEL_COMPARISON,
+    PLOT_FEATURE_IMPORTANCE,
+)
+
+MIN_PREDICTION_ROWS = 3
+
+# Kunci wajib artefak metrik evaluasi (lihat ``evaluate.run_evaluate``).
+METRICS_REQUIRED_KEYS: tuple[str, ...] = (
+    "stage",
+    "selected_model",
+    "label_order",
+    "positive_class",
+    "rows",
+    "test",
+    "cv",
+    "roc_auc",
+    "mcnemar",
+    "feature_importance",
+    "test_read",
+)
+TEST_METRICS_REQUIRED_KEYS: tuple[str, ...] = (
+    "rows",
+    "accuracy",
+    "precision",
+    "recall",
+    "f1",
+    "macro",
+    "classification_report",
+    "classification_report_text",
+    "confusion_matrix",
+)
+
+
+class SelfCheckError(ValueError):
+    """Invariant eksekusi penuh tidak terpenuhi setelah ``run`` selesai."""
+
+
+@dataclass(frozen=True)
+class RunResult:
+    """Hasil orkestrasi lima tahap beserta laporan self-check.
+
+    Attributes:
+        manifest_path: lokasi manifest run.
+        manifest: isi manifest run yang sudah lengkap (lima tahap).
+        preprocess: hasil tahap preprocessing.
+        split: hasil tahap split.
+        train: hasil tahap training.
+        evaluate: hasil tahap evaluasi (termasuk metrik test).
+        predict: hasil tahap prediksi.
+        self_check: laporan self-check dengan kunci ``passed`` dan ``checks``.
+    """
+
+    manifest_path: Path
+    manifest: dict[str, Any]
+    preprocess: PreprocessResult
+    split: SplitResult
+    train: TrainResult
+    evaluate: EvaluateResult
+    predict: PredictResult
+    self_check: dict[str, Any]
+
+
+def _check(
+    checks: list[dict[str, Any]],
+    name: str,
+    passed: bool,
+    detail: str,
+) -> None:
+    checks.append({"name": name, "passed": bool(passed), "detail": detail})
+
+
+def _resolve_artifact(
+    artifacts_dir: Path, output_dir: Path, entry_path: str | Path
+) -> Path:
+    """Resolusi path entri manifest.
+
+    Artefak tahap dicatat relatif terhadap ``artifacts_dir``; plot evaluasi
+    dapat dicatat relatif terhadap ``output_dir``/direktori kerja atau absolut.
+    """
+    path = Path(entry_path)
+    if path.is_absolute():
+        return path
+    candidate = artifacts_dir / path
+    if candidate.exists():
+        return candidate
+    plot_candidate = output_dir / path.name
+    if plot_candidate.exists():
+        return plot_candidate
+    return path
+
+
+def run_self_check(config: Config) -> dict[str, Any]:
+    """Verifikasi invariant eksekusi penuh dan kembalikan laporan self-check.
+
+    Args:
+        config: konfigurasi run yang sudah divalidasi.
+
+    Returns:
+        Laporan ``{"passed": True, "checks": [{"name", "passed", "detail"}]}``
+        bila semua invariant terpenuhi.
+
+    Raises:
+        ManifestError: manifest tidak bisa dibaca atau strukturnya rusak.
+        SelfCheckError: satu atau lebih invariant gagal.
+    """
+    artifacts_dir = Path(config.paths.artifacts_dir)
+    output_dir = Path(config.paths.output_dir)
+    manifest = load_manifest(artifacts_dir)
+    stages = manifest.get("stages", {})
+    checks: list[dict[str, Any]] = []
+
+    # 1. Metadata manifest cocok dengan konfigurasi yang dijalankan.
+    metadata_problems: list[str] = []
+    if manifest.get("manifest_version") != MANIFEST_VERSION:
+        metadata_problems.append(
+            f"manifest_version={manifest.get('manifest_version')!r}"
+        )
+    if manifest.get("version") != __version__:
+        metadata_problems.append(f"version={manifest.get('version')!r}")
+    if manifest.get("seed") != config.seed:
+        metadata_problems.append(
+            f"seed manifest={manifest.get('seed')!r}, config={config.seed!r}"
+        )
+    if manifest.get("config_sha256") != config_sha256(config):
+        metadata_problems.append("config_sha256 manifest != config")
+    if manifest.get("config") != config.raw:
+        metadata_problems.append("config manifest != isi konfigurasi")
+    _check(
+        checks,
+        "manifest_metadata",
+        not metadata_problems,
+        "seed, versi, config_sha256, dan config cocok"
+        if not metadata_problems
+        else "; ".join(metadata_problems),
+    )
+
+    # 2. Manifest memuat tepat lima tahap berurutan.
+    stage_names = tuple(stages)
+    _check(
+        checks,
+        "manifest_stages",
+        stage_names == STAGE_ORDER,
+        "tahap manifest: " + ", ".join(stage_names or ("(kosong)",)),
+    )
+
+    # 3. Setiap tahap punya artefak lengkap dan sidik jari cocok.
+    for stage in STAGE_ORDER:
+        entry = stages.get(stage)
+        problems: list[str] = []
+        recorded_paths: set[Path] = set()
+        if not isinstance(entry, dict):
+            _check(checks, f"artifacts_{stage}", False, "entri tahap tidak ada")
+            continue
+        artifacts = entry.get("artifacts")
+        if not isinstance(artifacts, list) or not artifacts:
+            problems.append("daftar artefak kosong")
+            artifacts = []
+        for item in artifacts:
+            if not isinstance(item, dict) or "path" not in item:
+                problems.append("entri artefak tanpa path")
+                continue
+            path = _resolve_artifact(artifacts_dir, output_dir, item["path"])
+            recorded_paths.add(path.resolve())
+            if not path.is_file():
+                problems.append(f"{item['path']}: berkas tidak ada")
+                continue
+            size = path.stat().st_size
+            if size <= 0:
+                problems.append(f"{item['path']}: berkas kosong")
+            if item.get("bytes") != size:
+                problems.append(
+                    f"{item['path']}: bytes manifest={item.get('bytes')} "
+                    f"!= {size}"
+                )
+            digest = sha256_file(path)
+            if item.get("sha256") != digest:
+                problems.append(f"{item['path']}: sha256 tidak cocok")
+
+        expected: list[Path] = [
+            artifacts_dir / name for name in REQUIRED_ARTIFACTS[stage]
+        ]
+        if stage == "evaluate":
+            expected.extend(output_dir / name for name in EVALUATE_PLOTS)
+        for path in expected:
+            if not path.is_file():
+                problems.append(f"artefak wajib hilang: {path}")
+            elif path.resolve() not in recorded_paths:
+                problems.append(f"artefak wajib tidak tercatat di manifest: {path}")
+        _check(
+            checks,
+            f"artifacts_{stage}",
+            not problems,
+            f"{len(artifacts)} artefak cocok dengan sidik jari manifest"
+            if not problems
+            else "; ".join(problems),
+        )
+
+    # 4. Test tetap terkunci selama training.
+    train_summary: dict[str, Any] = {}
+    try:
+        train_summary = read_json_artifact(artifacts_dir / TRAIN_SUMMARY_FILENAME)
+    except (OSError, ValueError):
+        pass
+    train_stage = stages.get("train", {})
+    locked_problems: list[str] = []
+    if train_summary.get("test_read") is not False:
+        locked_problems.append(
+            f"train_summary.test_read={train_summary.get('test_read')!r}"
+        )
+    if train_stage.get("test_read") is not False:
+        locked_problems.append(
+            f"manifest train.test_read={train_stage.get('test_read')!r}"
+        )
+    if train_stage.get("test_locked") is not True:
+        locked_problems.append(
+            f"manifest train.test_locked={train_stage.get('test_locked')!r}"
+        )
+    _check(
+        checks,
+        "train_test_locked",
+        not locked_problems,
+        "test_read=false dan test_locked=true pada training"
+        if not locked_problems
+        else "; ".join(locked_problems),
+    )
+
+    # 5. Evaluasi membaca test dan metrik lengkap.
+    metrics: dict[str, Any] = {}
+    metrics_problems: list[str] = []
+    try:
+        metrics = read_json_artifact(artifacts_dir / EVALUATE_METRICS_FILENAME)
+    except (OSError, ValueError) as exc:
+        metrics_problems.append(f"metrik tidak bisa dibaca: {exc}")
+    if metrics:
+        missing_keys = [
+            key for key in METRICS_REQUIRED_KEYS if key not in metrics
+        ]
+        if missing_keys:
+            metrics_problems.append(
+                "kunci metrik hilang: " + ", ".join(missing_keys)
+            )
+        if metrics.get("test_read") is not True:
+            metrics_problems.append(
+                f"metrics.test_read={metrics.get('test_read')!r}"
+            )
+        test_block = metrics.get("test")
+        if not isinstance(test_block, dict):
+            metrics_problems.append("blok 'test' tidak ada")
+        else:
+            missing_test = [
+                key
+                for key in TEST_METRICS_REQUIRED_KEYS
+                if key not in test_block
+            ]
+            if missing_test:
+                metrics_problems.append(
+                    "kunci metrik test hilang: " + ", ".join(missing_test)
+                )
+        for key in ("cv", "roc_auc", "mcnemar", "feature_importance"):
+            if not isinstance(metrics.get(key), dict):
+                metrics_problems.append(f"blok '{key}' tidak ada")
+    evaluate_stage = stages.get("evaluate", {})
+    if evaluate_stage.get("test_read") is not True:
+        metrics_problems.append(
+            f"manifest evaluate.test_read={evaluate_stage.get('test_read')!r}"
+        )
+    _check(
+        checks,
+        "evaluate_metrics",
+        not metrics_problems,
+        "test_read=true dan kunci metrik lengkap"
+        if not metrics_problems
+        else "; ".join(metrics_problems),
+    )
+
+    # 6. Model terpilih konsisten antara training, evaluasi, dan manifest.
+    selection_problems: list[str] = []
+    train_selected = train_summary.get("selected_model")
+    evaluate_selected = metrics.get("selected_model")
+    manifest_selected = evaluate_stage.get("selected_model")
+    if not train_selected:
+        selection_problems.append("selected_model training tidak ada")
+    if evaluate_selected != train_selected:
+        selection_problems.append(
+            f"evaluate.selected_model={evaluate_selected!r} != "
+            f"train.selected_model={train_selected!r}"
+        )
+    if manifest_selected != train_selected:
+        selection_problems.append(
+            f"manifest evaluate.selected_model={manifest_selected!r} != "
+            f"train.selected_model={train_selected!r}"
+        )
+    _check(
+        checks,
+        "selected_model_consistent",
+        not selection_problems,
+        f"model terpilih: {train_selected}"
+        if not selection_problems
+        else "; ".join(selection_problems),
+    )
+
+    # 7. Metrik manifest cocok dengan artefak metrik.
+    metric_consistency_problems: list[str] = []
+    test_block = metrics.get("test") if isinstance(metrics, dict) else None
+    if isinstance(test_block, dict):
+        accuracy = test_block.get("accuracy")
+        manifest_accuracy = evaluate_stage.get("test_accuracy")
+        if manifest_accuracy is None or accuracy is None or abs(
+            float(manifest_accuracy) - float(accuracy)
+        ) > 1e-12:
+            metric_consistency_problems.append(
+                f"test_accuracy manifest={manifest_accuracy!r} != {accuracy!r}"
+            )
+        f1_block = test_block.get("f1", {})
+        f1_phishing = f1_block.get("-1") if isinstance(f1_block, dict) else None
+        manifest_f1 = evaluate_stage.get("test_f1_phishing")
+        if manifest_f1 is None or f1_phishing is None or abs(
+            float(manifest_f1) - float(f1_phishing)
+        ) > 1e-12:
+            metric_consistency_problems.append(
+                f"test_f1_phishing manifest={manifest_f1!r} != {f1_phishing!r}"
+            )
+    else:
+        metric_consistency_problems.append("blok test tidak tersedia")
+    _check(
+        checks,
+        "manifest_metrics_consistent",
+        not metric_consistency_problems,
+        "test_accuracy dan test_f1_phishing manifest cocok dengan metrik"
+        if not metric_consistency_problems
+        else "; ".join(metric_consistency_problems),
+    )
+
+    # 8. Prediksi memuat minimal tiga profil dengan label sah.
+    prediction_problems: list[str] = []
+    try:
+        predictions = read_csv_artifact(artifacts_dir / PREDICTIONS_FILENAME)
+    except (OSError, ValueError) as exc:
+        predictions = None
+        prediction_problems.append(f"predictions.csv tidak bisa dibaca: {exc}")
+    if predictions is not None:
+        if len(predictions) < MIN_PREDICTION_ROWS:
+            prediction_problems.append(
+                f"jumlah prediksi {len(predictions)} < {MIN_PREDICTION_ROWS}"
+            )
+        if PREDICTED_CODE_COLUMN not in predictions.columns:
+            prediction_problems.append(
+                f"kolom '{PREDICTED_CODE_COLUMN}' tidak ada"
+            )
+        else:
+            invalid = sorted(
+                {
+                    int(value)
+                    for value in predictions[PREDICTED_CODE_COLUMN]
+                    if int(value) not in (-1, 1)
+                }
+            )
+            if invalid:
+                prediction_problems.append(
+                    "predicted_code di luar {-1, 1}: "
+                    + ", ".join(map(str, invalid))
+                )
+    predict_stage = stages.get("predict", {})
+    if predict_stage.get("rows") != (
+        len(predictions) if predictions is not None else None
+    ):
+        prediction_problems.append(
+            f"manifest predict.rows={predict_stage.get('rows')!r} != "
+            f"{len(predictions) if predictions is not None else None!r}"
+        )
+    _check(
+        checks,
+        "predictions_valid",
+        not prediction_problems,
+        f"{len(predictions) if predictions is not None else 0} prediksi sah"
+        if not prediction_problems
+        else "; ".join(prediction_problems),
+    )
+
+    # 9. Data mentah dan data bersih tidak berubah sidik jarinya.
+    provenance_problems: list[str] = []
+    try:
+        preprocess_summary = read_json_artifact(
+            artifacts_dir / PREPROCESS_SUMMARY_FILENAME
+        )
+        raw_path = Path(config.paths.raw_data)
+        if not raw_path.is_file():
+            provenance_problems.append(f"data mentah tidak ada: {raw_path}")
+        elif preprocess_summary.get("raw_data_sha256") != sha256_file(raw_path):
+            provenance_problems.append(
+                "raw_data_sha256 tidak cocok dengan data mentah saat ini"
+            )
+    except (OSError, ValueError) as exc:
+        provenance_problems.append(f"ringkasan preprocess tidak terbaca: {exc}")
+    try:
+        split_summary = read_json_artifact(
+            artifacts_dir / SPLIT_SUMMARY_FILENAME
+        )
+        clean_path = artifacts_dir / CLEAN_DATA_FILENAME
+        if not clean_path.is_file():
+            provenance_problems.append(f"data bersih tidak ada: {clean_path}")
+        elif split_summary.get("source_sha256") != sha256_file(clean_path):
+            provenance_problems.append(
+                "split_summary.source_sha256 tidak cocok dengan data bersih"
+            )
+    except (OSError, ValueError) as exc:
+        provenance_problems.append(f"ringkasan split tidak terbaca: {exc}")
+    _check(
+        checks,
+        "data_provenance",
+        not provenance_problems,
+        "sidik jari data mentah dan data bersih cocok"
+        if not provenance_problems
+        else "; ".join(provenance_problems),
+    )
+
+    failures = [check for check in checks if not check["passed"]]
+    report: dict[str, Any] = {
+        "passed": not failures,
+        "checks": checks,
+        "passed_count": len(checks) - len(failures),
+        "total_count": len(checks),
+    }
+    if failures:
+        detail = "\n".join(
+            f"  - {check['name']}: {check['detail']}" for check in failures
+        )
+        raise SelfCheckError(
+            f"Self-check gagal ({len(failures)} dari {len(checks)} cek):\n"
+            f"{detail}"
+        )
+    return report
+
+
+def run_all(config: Config) -> RunResult:
+    """Jalankan seluruh lima tahap berurutan lalu self-check eksekusi penuh.
+
+    Manifest dibersihkan lebih dulu (:func:`start_manifest`); setiap tahap
+    memperbarui manifest dan menulis artefaknya secara atomik. Bila satu tahap
+    gagal, error tahap tersebut diteruskan apa adanya (CLI -> exit code 1) dan
+    tahap lanjutan tidak dijalankan.
+
+    Args:
+        config: konfigurasi run yang sudah divalidasi.
+
+    Returns:
+        :class:`RunResult` dengan hasil tiap tahap dan laporan self-check.
+
+    Raises:
+        FileNotFoundError, SchemaError, SplitError, TrainError, EvaluateError,
+        PredictError, SelfCheckError: bila tahap atau self-check gagal.
+    """
+    artifacts_dir = Path(config.paths.artifacts_dir)
+    manifest_path = artifacts_dir / MANIFEST_FILENAME
+    start_manifest(artifacts_dir, config)
+
+    preprocess_result = run_preprocess(config)
+    split_result = run_split(config)
+    train_result = run_train(config)
+    evaluate_result = run_evaluate(config)
+    predict_result = run_predict(config)
+
+    self_check = run_self_check(config)
+    manifest = load_manifest(artifacts_dir)
+    return RunResult(
+        manifest_path=manifest_path,
+        manifest=manifest,
+        preprocess=preprocess_result,
+        split=split_result,
+        train=train_result,
+        evaluate=evaluate_result,
+        predict=predict_result,
+        self_check=self_check,
+    )

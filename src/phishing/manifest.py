@@ -90,6 +90,42 @@ def _artifact_entry(artifacts_dir: Path, artifact: str | Path) -> dict[str, Any]
     }
 
 
+def _manifest_metadata(config: Config) -> dict[str, Any]:
+    """Metadata run yang sama untuk setiap manifest yang ditulis."""
+    return {
+        "manifest_version": MANIFEST_VERSION,
+        "version": __version__,
+        "python": platform.python_version(),
+        "seed": config.seed,
+        "config_path": str(config.source_path),
+        "config_sha256": config_sha256(config),
+        "config": config.raw,
+    }
+
+
+def start_manifest(
+    artifacts_dir: str | Path, config: Config
+) -> dict[str, Any]:
+    """Mulai manifest baru untuk satu eksekusi ``run`` penuh.
+
+    Manifest lama ditimpa secara atomik dengan manifest bersih yang hanya
+    memuat metadata run dan ``stages`` kosong. Setiap tahap kemudian menambah
+    entrinya lewat :func:`record_stage`. Tahap yang gagal tidak meninggalkan
+    entri tahap lanjutan dari run sebelumnya.
+
+    Args:
+        artifacts_dir: direktori artefak tahap.
+        config: konfigurasi run yang sudah divalidasi.
+
+    Returns:
+        Manifest bersih yang sudah ditulis ke disk.
+    """
+    manifest: dict[str, Any] = _manifest_metadata(config)
+    manifest["stages"] = {}
+    write_json_artifact(manifest_path(artifacts_dir), manifest)
+    return manifest
+
+
 def record_stage(
     artifacts_dir: str | Path,
     *,
@@ -112,13 +148,7 @@ def record_stage(
     """
     artifacts_dir = Path(artifacts_dir)
     manifest = load_manifest(artifacts_dir)
-    manifest["manifest_version"] = MANIFEST_VERSION
-    manifest["version"] = __version__
-    manifest["python"] = platform.python_version()
-    manifest["seed"] = config.seed
-    manifest["config_path"] = str(config.source_path)
-    manifest["config_sha256"] = config_sha256(config)
-    manifest["config"] = config.raw
+    manifest.update(_manifest_metadata(config))
 
     stage_entry: dict[str, Any] = {
         "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

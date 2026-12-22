@@ -1,0 +1,285 @@
+"""Tes e2e orkestrasi ``python -m phishing run`` + self-check.
+
+Fixture kecil memakai data mentah sintetis dengan pola fitur unik agar
+preprocess -> split -> train -> evaluate -> predict berjalan hermetik dengan
+grid tuning minimal dan ``cv_folds=2``.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from conftest import make_clean_frame, write_config
+
+from phishing.artifacts import read_json_artifact, sha256_file
+from phishing.config import load_config
+from phishing.preprocess import FEATURE_COLUMNS, TARGET_COLUMN
+from phishing.run import (
+    EVALUATE_PLOTS,
+    REQUIRED_ARTIFACTS,
+    STAGE_ORDER,
+    SelfCheckError,
+    run_self_check,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run_cli(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    env["MPLCONFIGDIR"] = "/tmp/matplotlib"
+    return subprocess.run(
+        [sys.executable, "-m", "phishing", *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+def _write_small_config(path: Path, *, raw_data: Path, artifacts_dir: Path) -> Path:
+    config_path = write_config(
+        path,
+        raw_data=raw_data,
+        artifacts_dir=artifacts_dir,
+        output_dir=path.parent / "output",
+        samples_csv=path.parent / "profiles.csv",
+    )
+    text = config_path.read_text(encoding="utf-8").replace(
+        "cv_folds = 5", "cv_folds = 2"
+    )
+    config_path.write_text(text, encoding="utf-8")
+    return config_path
+
+
+def _write_profiles(path: Path) -> Path:
+    """Tiga profil sampel dengan pola fitur berbeda dan kelas acuan."""
+    patterns = {
+        "Phising32Source": ([-1] * len(FEATURE_COLUMNS), -1),
+        "ISA": ([1] * len(FEATURE_COLUMNS), 1),
+        "phishunt": ([0] * len(FEATURE_COLUMNS), -1),
+    }
+    rows: list[dict[str, object]] = []
+    for name, (values, label) in patterns.items():
+        row: dict[str, object] = {"profile": name}
+        row.update(dict(zip(FEATURE_COLUMNS, values)))
+        row[TARGET_COLUMN] = label
+        rows.append(row)
+    frame = pd.DataFrame(rows)
+    frame.to_csv(path, index=False)
+    return path
+
+
+def _prepare(tmp_path: Path) -> tuple[Path, Path]:
+    """Siapkan dataset mini, profil sampel, dan konfigurasi; kembalikan
+    (config_path, artifacts_dir)."""
+    raw = make_clean_frame(120, 60)
+    raw_path = tmp_path / "raw.csv"
+    raw.to_csv(raw_path, index=False)
+    _write_profiles(tmp_path / "profiles.csv")
+    artifacts_dir = tmp_path / "artifacts"
+    config_path = _write_small_config(
+        tmp_path / "train.toml", raw_data=raw_path, artifacts_dir=artifacts_dir
+    )
+    return config_path, artifacts_dir
+
+
+def test_run_e2e_from_fresh_state_forms_all_artifacts_and_manifest(
+    tmp_path: Path,
+) -> None:
+    config_path, artifacts_dir = _prepare(tmp_path)
+    assert not artifacts_dir.exists()
+
+    completed = run_cli(
+        ["run", "--config", str(config_path)], cwd=tmp_path
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    stdout = completed.stdout.lower()
+    assert "run end-to-end selesai" in stdout
+    assert "self-check lulus" in stdout
+    assert "tahap 1/5" in stdout and "tahap 5/5" in stdout
+
+    manifest_path = artifacts_dir / "manifest.json"
+    assert manifest_path.is_file()
+    manifest = read_json_artifact(manifest_path)
+    assert tuple(manifest["stages"]) == STAGE_ORDER
+    assert manifest["seed"] == 42
+    assert manifest["version"] == "0.1.0"
+    assert manifest["config"]["seed"] == 42
+    assert manifest["config_sha256"]
+
+    for stage, names in REQUIRED_ARTIFACTS.items():
+        entry = manifest["stages"][stage]
+        assert entry["finished_at"]
+        fingerprints = {
+            artifact["path"]: artifact["sha256"]
+            for artifact in entry["artifacts"]
+        }
+        for name in names:
+            path = artifacts_dir / name
+            assert path.is_file(), f"artefak {stage}/{name} hilang"
+            assert fingerprints[name] == sha256_file(path)
+        if stage == "evaluate":
+            for name in EVALUATE_PLOTS:
+                plot = tmp_path / "output" / name
+                assert plot.is_file()
+                assert sha256_file(plot) in fingerprints.values()
+
+    metrics = read_json_artifact(artifacts_dir / "evaluate_metrics.json")
+    assert metrics["test_read"] is True
+    for key in ("accuracy", "precision", "recall", "f1", "macro"):
+        assert key in metrics["test"]
+    assert set(metrics["test"]["f1"]) >= {"-1", "1"}
+    assert metrics["test"]["confusion_matrix"]["labels"] == [-1, 1]
+    for key in ("cv", "roc_auc", "mcnemar", "feature_importance"):
+        assert key in metrics
+
+    train_summary = read_json_artifact(artifacts_dir / "train_summary.json")
+    assert train_summary["test_read"] is False
+    assert manifest["stages"]["train"]["test_read"] is False
+    assert manifest["stages"]["evaluate"]["test_read"] is True
+
+    predictions = pd.read_csv(artifacts_dir / "predictions.csv")
+    assert len(predictions) == 3
+    assert set(predictions["profile"]) == {"Phising32Source", "ISA", "phishunt"}
+    assert set(predictions["predicted_code"]) <= {-1, 1}
+    assert manifest["stages"]["predict"]["rows"] == 3
+
+    # Self-check lulus saat dijalankan ulang pada artefak yang sama.
+    config = load_config(config_path)
+    report = run_self_check(config)
+    assert report["passed"] is True
+    assert report["passed_count"] == report["total_count"]
+
+
+def test_run_stops_on_stage_failure_with_nonzero_exit_and_no_downstream_stages(
+    tmp_path: Path,
+) -> None:
+    raw = make_clean_frame(120, 60)
+    raw.loc[0, "UsingIP"] = 5
+    raw_path = tmp_path / "bad.csv"
+    raw.to_csv(raw_path, index=False)
+    _write_profiles(tmp_path / "profiles.csv")
+    artifacts_dir = tmp_path / "artifacts"
+    config_path = _write_small_config(
+        tmp_path / "train.toml", raw_data=raw_path, artifacts_dir=artifacts_dir
+    )
+
+    completed = run_cli(
+        ["run", "--config", str(config_path)], cwd=tmp_path
+    )
+
+    assert completed.returncode != 0
+    assert "UsingIP" in completed.stderr
+    manifest = read_json_artifact(artifacts_dir / "manifest.json")
+    assert "split" not in manifest["stages"]
+    assert "train" not in manifest["stages"]
+    assert "evaluate" not in manifest["stages"]
+    assert "predict" not in manifest["stages"]
+    for name in ("preprocessed.csv", "train.csv", "test.csv", "predictions.csv"):
+        assert not (artifacts_dir / name).exists()
+
+
+def test_run_failure_does_not_inherit_stale_stages_from_previous_run(
+    tmp_path: Path,
+) -> None:
+    config_path, artifacts_dir = _prepare(tmp_path)
+    first = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+    assert first.returncode == 0, first.stderr
+    assert tuple(read_json_artifact(artifacts_dir / "manifest.json")["stages"]) == STAGE_ORDER
+
+    # Rusak data mentah sehingga run berikutnya gagal di preprocessing.
+    raw_path = tmp_path / "raw.csv"
+    broken = pd.read_csv(raw_path)
+    broken.loc[0, "UsingIP"] = 5
+    broken.to_csv(raw_path, index=False)
+
+    second = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+
+    assert second.returncode != 0
+    manifest = read_json_artifact(artifacts_dir / "manifest.json")
+    assert tuple(manifest["stages"]) == ()
+    assert manifest["seed"] == 42
+
+
+def test_rerun_same_config_rewrites_manifest_and_keeps_artifacts_valid(
+    tmp_path: Path,
+) -> None:
+    config_path, artifacts_dir = _prepare(tmp_path)
+    first = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+    assert first.returncode == 0, first.stderr
+    first_manifest = read_json_artifact(artifacts_dir / "manifest.json")
+    first_predictions = sha256_file(artifacts_dir / "predictions.csv")
+    first_test = sha256_file(artifacts_dir / "test.csv")
+
+    time.sleep(1.1)
+    second = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+
+    assert second.returncode == 0, second.stderr
+    second_manifest = read_json_artifact(artifacts_dir / "manifest.json")
+    assert tuple(second_manifest["stages"]) == STAGE_ORDER
+    assert second_manifest["config_sha256"] == first_manifest["config_sha256"]
+    assert second_manifest["seed"] == first_manifest["seed"]
+    for stage in STAGE_ORDER:
+        assert (
+            second_manifest["stages"][stage]["finished_at"]
+            >= first_manifest["stages"][stage]["finished_at"]
+        )
+    assert (
+        second_manifest["stages"]["preprocess"]["finished_at"]
+        != first_manifest["stages"]["preprocess"]["finished_at"]
+    )
+    # Artefak deterministik dengan seed sama; seluruh sidik jari tetap cocok.
+    assert sha256_file(artifacts_dir / "predictions.csv") == first_predictions
+    assert sha256_file(artifacts_dir / "test.csv") == first_test
+    for stage, entry in second_manifest["stages"].items():
+        for artifact in entry["artifacts"]:
+            path = Path(artifact["path"])
+            if not path.is_absolute():
+                path = artifacts_dir / path
+            if not path.is_file():
+                path = tmp_path / path
+            assert path.is_file(), f"{stage}: {artifact['path']} hilang"
+            assert sha256_file(path) == artifact["sha256"]
+
+    config = load_config(config_path)
+    assert run_self_check(config)["passed"] is True
+
+
+def test_self_check_detects_tampered_artifact(tmp_path: Path) -> None:
+    config_path, artifacts_dir = _prepare(tmp_path)
+    completed = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    config = load_config(config_path)
+
+    # Ubah isi artefak tanpa memperbarui manifest -> sha256 tidak cocok.
+    (artifacts_dir / "preprocessed.csv").write_text(
+        "UsingIP,class\n1,-1\n", encoding="utf-8"
+    )
+    with pytest.raises(SelfCheckError) as excinfo:
+        run_self_check(config)
+    assert "sha256" in str(excinfo.value)
+
+
+def test_self_check_detects_missing_stage_and_missing_prediction(
+    tmp_path: Path,
+) -> None:
+    config_path, artifacts_dir = _prepare(tmp_path)
+    completed = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    config = load_config(config_path)
+
+    (artifacts_dir / "predictions.csv").unlink()
+    with pytest.raises(SelfCheckError) as excinfo:
+        run_self_check(config)
+    assert "predict" in str(excinfo.value)

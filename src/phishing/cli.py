@@ -1,7 +1,7 @@
 """Command line interface ``python -m phishing``.
 
 Subcommand yang tersedia: ``preprocess``, ``split``, ``train``, ``evaluate``,
-dan ``predict``. Tiket berikutnya menambahkan ``run`` pada parser yang sama.
+``predict``, dan ``run`` (orkestrasi lima tahap + self-check).
 """
 
 from __future__ import annotations
@@ -98,6 +98,18 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"berkas konfigurasi TOML (default: {DEFAULT_CONFIG_PATH})",
     )
     predict_parser.set_defaults(handler=_handle_predict)
+
+    run_parser = subparsers.add_parser(
+        "run",
+        help="jalankan kelima tahap berurutan lalu self-check eksekusi penuh",
+    )
+    run_parser.add_argument(
+        "--config",
+        "-c",
+        default=argparse.SUPPRESS,
+        help=f"berkas konfigurasi TOML (default: {DEFAULT_CONFIG_PATH})",
+    )
+    run_parser.set_defaults(handler=_handle_run)
     return parser
 
 
@@ -212,6 +224,81 @@ def _handle_predict(config: Config) -> int:
     return 0
 
 
+def _handle_run(config: Config) -> int:
+    from .run import run_all
+
+    result = run_all(config)
+    preprocess_summary = result.preprocess.summary
+    split_summary = result.split.summary
+    train_summary = result.train.summary
+    metrics = result.evaluate.metrics
+    test_metrics = metrics["test"]
+    prediction_summary = result.predict.summary
+
+    print("=== Tahap 1/5: preprocessing ===")
+    print(
+        f"  Data mentah : {preprocess_summary['rows_raw']} baris -> "
+        f"data bersih {preprocess_summary['rows_clean']} baris "
+        f"({preprocess_summary['duplicate_rows']} duplikat, "
+        f"{preprocess_summary['conflict_patterns']} pola konflik, "
+        f"{preprocess_summary['tie_patterns']} pola seri dibuang)"
+    )
+    print("=== Tahap 2/5: split ===")
+    rows = split_summary["rows"]
+    print(
+        f"  train={rows['train']}, validation={rows['validation']}, "
+        f"test={rows['test']} (test terkunci untuk evaluasi akhir)"
+    )
+    print("=== Tahap 3/5: training ===")
+    print(
+        f"  Model terpilih: {train_summary['selected_model']} "
+        f"(GridSearchCV {train_summary['cv_folds']}-fold, "
+        f"seed={train_summary['seed']}, test_read={train_summary['test_read']})"
+    )
+    print("=== Tahap 4/5: evaluasi ===")
+    print(f"  Model       : {metrics['selected_model']}")
+    print(f"  Test        : {test_metrics['rows']} baris")
+    print(f"  Accuracy    : {test_metrics['accuracy']:.4f}")
+    print(
+        f"  F1 phishing : {test_metrics['f1']['-1']:.4f}, "
+        f"F1 macro={test_metrics['macro']['f1']:.4f}"
+    )
+    print(
+        f"  Precision/Recall phishing: "
+        f"{test_metrics['precision']['-1']:.4f} / "
+        f"{test_metrics['recall']['-1']:.4f}"
+    )
+    print(
+        f"  Confusion matrix: "
+        f"{test_metrics['confusion_matrix']['matrix']}"
+    )
+    print(f"  ROC-AUC     : {metrics['roc_auc']['selected']:.4f}")
+    print(f"  Metrik      : {result.evaluate.metrics_path}")
+    for name, path in result.evaluate.plot_paths.items():
+        print(f"  Plot {name:<10}: {path}")
+    print("=== Tahap 5/5: prediksi ===")
+    print(f"  Profil      : {prediction_summary.get('rows', '?')} baris")
+    print(f"  Prediksi    : {result.predict.predictions_path}")
+    print("=== Self-check ===")
+    for check in result.self_check["checks"]:
+        print(f"  [OK] {check['name']}: {check['detail']}")
+    print(
+        f"  {result.self_check['passed_count']}/"
+        f"{result.self_check['total_count']} cek lulus"
+    )
+    print("=== Manifest ===")
+    print(f"  Manifest    : {result.manifest_path}")
+    print(f"  Seed        : {result.manifest['seed']}")
+    print(
+        "  Tahap       : " + ", ".join(result.manifest["stages"])
+    )
+    print(
+        "  Config hash : " + result.manifest["config_sha256"]
+    )
+    print("Run end-to-end selesai; self-check lulus.")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Jalankan CLI dan kembalikan exit code (0 sukses, non-nol gagal)."""
     parser = build_parser()
@@ -225,9 +312,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         SplitError,
         TrainError,
         ManifestError,
+        ValueError,
         FileNotFoundError,
         OSError,
-        ValueError,
     ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
