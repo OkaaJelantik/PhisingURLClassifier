@@ -1,8 +1,7 @@
 """Command line interface ``python -m phishing``.
 
-Subcommand yang tersedia saat ini: ``preprocess``, ``split``, dan ``train``.
-Tiket berikutnya menambahkan ``evaluate``, ``predict``, dan ``run`` pada
-parser yang sama.
+Subcommand yang tersedia: ``preprocess``, ``split``, ``train``, ``evaluate``,
+dan ``predict``. Tiket berikutnya menambahkan ``run`` pada parser yang sama.
 """
 
 from __future__ import annotations
@@ -75,6 +74,30 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"berkas konfigurasi TOML (default: {DEFAULT_CONFIG_PATH})",
     )
     train_parser.set_defaults(handler=_handle_train)
+
+    evaluate_parser = subparsers.add_parser(
+        "evaluate",
+        help="evaluasi akhir model terpilih sekali pada test yang terkunci",
+    )
+    evaluate_parser.add_argument(
+        "--config",
+        "-c",
+        default=argparse.SUPPRESS,
+        help=f"berkas konfigurasi TOML (default: {DEFAULT_CONFIG_PATH})",
+    )
+    evaluate_parser.set_defaults(handler=_handle_evaluate)
+
+    predict_parser = subparsers.add_parser(
+        "predict",
+        help="prediksi profil sampel dari CSV memakai model terpilih",
+    )
+    predict_parser.add_argument(
+        "--config",
+        "-c",
+        default=argparse.SUPPRESS,
+        help=f"berkas konfigurasi TOML (default: {DEFAULT_CONFIG_PATH})",
+    )
+    predict_parser.set_defaults(handler=_handle_predict)
     return parser
 
 
@@ -165,6 +188,30 @@ def _handle_train(config: Config) -> int:
     return 0
 
 
+def _handle_evaluate(config: Config) -> int:
+    from .evaluate import run_evaluate
+
+    result = run_evaluate(config)
+    print("Tahap evaluasi selesai (test dievaluasi sekali).")
+    print(f"  Metrik      : {result.metrics_path}")
+    for name, path in result.plot_paths.items():
+        print(f"  Plot {name:<10}: {path}")
+    print(f"  Manifest    : {result.manifest_path}")
+    return 0
+
+
+def _handle_predict(config: Config) -> int:
+    from .predict import run_predict
+
+    result = run_predict(config)
+    print("Tahap prediksi selesai.")
+    print(f"  Profil      : {result.summary.get('rows', '?')} baris")
+    print(f"  Prediksi    : {result.predictions_path}")
+    print(f"  Ringkasan   : {result.summary_path}")
+    print(f"  Manifest    : {result.manifest_path}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Jalankan CLI dan kembalikan exit code (0 sukses, non-nol gagal)."""
     parser = build_parser()
@@ -180,6 +227,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ManifestError,
         FileNotFoundError,
         OSError,
+        ValueError,
     ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

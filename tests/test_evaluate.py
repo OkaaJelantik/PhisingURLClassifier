@@ -1,0 +1,475 @@
+"""Tes invariant tahap evaluasi akhir.
+
+Fixture kecil hermetic: data bersih sintetis dengan pola fitur unik, split
+deterministik, dan model Random Forest/SVM kecil yang di-dump ke direktori
+artefak sementara. Evaluasi tidak pernah membaca data mentah dan tidak
+mengubah artefak test.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+import pytest
+from scipy.stats import binomtest, chi2
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
+from sklearn.pipeline import Pipeline
+
+from conftest import make_clean_frame, write_config
+
+from phishing import evaluate, split, train
+from phishing.artifacts import read_json_artifact, sha256_file
+from phishing.config import Config, load_config
+from phishing.preprocess import FEATURE_COLUMNS, TARGET_COLUMN
+from phishing.train import build_random_forest_pipeline, build_svm_pipeline
+
+
+def _build_fixture(
+    tmp_path: Path,
+    *,
+    selected: str = "random_forest",
+    cv_folds: int | None = None,
+) -> tuple[Config, Path, Path]:
+    """Siapkan artefak split + model kecil; kembalikan (config, artifacts, raw)."""
+    artifacts_dir = tmp_path / "artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    clean = make_clean_frame(100, 60)
+    parts = split.stratified_split(
+        clean,
+        train_ratio=0.70,
+        validation_ratio=0.15,
+        test_ratio=0.15,
+        seed=42,
+    )
+    parts.train.to_csv(artifacts_dir / "train.csv", index=False)
+    parts.validation.to_csv(artifacts_dir / "validation.csv", index=False)
+    parts.test.to_csv(artifacts_dir / "test.csv", index=False)
+
+    combined = pd.concat([parts.train, parts.validation], ignore_index=True)
+    features = combined[list(FEATURE_COLUMNS)]
+    target = combined[TARGET_COLUMN]
+    rf = build_random_forest_pipeline(42)
+    rf.set_params(
+        classifier__n_estimators=5,
+        classifier__max_depth=3,
+        classifier__min_samples_leaf=1,
+        classifier__n_jobs=1,
+    )
+    rf.fit(features, target)
+    svm = build_svm_pipeline(42)
+    svm.set_params(classifier__C=1.0, classifier__gamma="scale")
+    svm.fit(features, target)
+    models = {"random_forest": rf, "svm": svm}
+    joblib.dump(models[selected], artifacts_dir / train.SELECTED_MODEL_FILENAME)
+    joblib.dump(rf, artifacts_dir / train.RF_MODEL_FILENAME)
+    joblib.dump(svm, artifacts_dir / train.SVM_MODEL_FILENAME)
+
+    raw_path = tmp_path / "raw_never_read.csv"
+    config_path = write_config(
+        tmp_path / "train.toml",
+        raw_data=raw_path,
+        artifacts_dir=artifacts_dir,
+        output_dir=tmp_path / "output",
+        samples_csv=tmp_path / "samples.csv",
+    )
+    if cv_folds is not None:
+        text = config_path.read_text(encoding="utf-8")
+        text = text.replace("cv_folds = 5", f"cv_folds = {cv_folds}")
+        config_path.write_text(text, encoding="utf-8")
+    return load_config(config_path), artifacts_dir, raw_path
+
+
+def _all_keys(value: object) -> list[str]:
+    """Kumpulkan semua nama kunci JSON secara rekursif."""
+    keys: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            keys.append(str(key))
+            keys.extend(_all_keys(item))
+    elif isinstance(value, list):
+        for item in value:
+            keys.extend(_all_keys(item))
+    return keys
+
+
+class CountingPipeline(Pipeline):
+    """Pipeline yang menghitung panggilan ``predict`` pada instance-nya."""
+
+    def predict(self, X):  # type: ignore[override]
+        self.predict_calls = getattr(self, "predict_calls", 0) + 1
+        return super().predict(X)
+
+
+def _as_counting_pipeline(model: Pipeline) -> CountingPipeline:
+    counting = CountingPipeline.__new__(CountingPipeline)
+    counting.__dict__.update(model.__dict__)
+    counting.predict_calls = 0
+    return counting
+
+
+def test_run_evaluate_writes_complete_metrics_artifacts_and_manifest(
+    tmp_path: Path,
+) -> None:
+    config, artifacts_dir, raw_path = _build_fixture(tmp_path)
+    test_path = artifacts_dir / "test.csv"
+    test_hash = sha256_file(test_path)
+    test_mtime = test_path.stat().st_mtime_ns
+
+    train_frame = pd.read_csv(artifacts_dir / "train.csv")
+    validation_frame = pd.read_csv(artifacts_dir / "validation.csv")
+    test_frame = pd.read_csv(test_path)
+    x_test = test_frame[list(FEATURE_COLUMNS)]
+    y_test = test_frame[TARGET_COLUMN]
+
+    result = evaluate.run_evaluate(config)
+
+    assert result.metrics_path == artifacts_dir / "evaluate_metrics.json"
+    assert result.metrics_path.is_file()
+    assert result.metrics == read_json_artifact(result.metrics_path)
+    assert result.manifest_path == artifacts_dir / "manifest.json"
+    assert result.manifest_path.is_file()
+    assert set(result.plot_paths) == {
+        "confusion_matrix",
+        "model_comparison",
+        "feature_importance",
+    }
+    for name, plot_path in result.plot_paths.items():
+        assert plot_path.is_file(), name
+        assert plot_path.parent == tmp_path / "output"
+        assert plot_path.stat().st_size > 0
+        assert plot_path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+    metrics = result.metrics
+    assert metrics["selected_model"] == "random_forest"
+    assert metrics["label_order"] == [-1, 1]
+    assert metrics["positive_class"] == -1
+    assert metrics["test_read"] is True
+    assert metrics["rows"] == {
+        "train": len(train_frame),
+        "validation": len(validation_frame),
+        "test": len(test_frame),
+    }
+
+    selected = train.load_selected_model(artifacts_dir)
+    direct_pred = selected.predict(x_test)
+    test_metrics = metrics["test"]
+    assert test_metrics["rows"] == len(test_frame)
+    assert test_metrics["accuracy"] == pytest.approx(
+        accuracy_score(y_test, direct_pred)
+    )
+    for label in ("-1", "1"):
+        assert set(test_metrics["precision"]) >= {"-1", "1"}
+        assert test_metrics["precision"][label] == pytest.approx(
+            precision_score(
+                y_test, direct_pred, pos_label=int(label), zero_division=0
+            )
+        )
+        assert test_metrics["recall"][label] == pytest.approx(
+            recall_score(
+                y_test, direct_pred, pos_label=int(label), zero_division=0
+            )
+        )
+        assert test_metrics["f1"][label] == pytest.approx(
+            f1_score(
+                y_test, direct_pred, pos_label=int(label), zero_division=0
+            )
+        )
+    assert set(test_metrics["macro"]) >= {"precision", "recall", "f1"}
+    assert isinstance(test_metrics["classification_report"], dict)
+    assert isinstance(test_metrics["classification_report_text"], str)
+    assert test_metrics["confusion_matrix"]["labels"] == [-1, 1]
+    assert (
+        test_metrics["confusion_matrix"]["matrix"]
+        == confusion_matrix(y_test, direct_pred, labels=[-1, 1]).tolist()
+    )
+
+    cv = metrics["cv"]
+    assert cv["data"] == "train"
+    assert cv["rows"] == len(train_frame)
+    assert cv["folds"] == 5
+    assert cv["shuffle"] is True
+    assert cv["random_state"] == 42
+    assert cv["selected_model"] == "random_forest"
+    for name in ("random_forest", "svm"):
+        block = cv["models"][name]
+        assert 0.0 <= block["accuracy_mean"] <= 1.0
+        assert block["accuracy_std"] >= 0.0
+        assert 0.0 <= block["f1_phishing_mean"] <= 1.0
+        assert block["f1_phishing_std"] >= 0.0
+        assert len(block["folds"]) == 5
+    assert cv["selected"] == cv["models"][cv["selected_model"]]
+
+    rf = train.load_rf_model(artifacts_dir)
+    svm = train.load_svm_model(artifacts_dir)
+    y_binary = (y_test == -1).astype(int)
+    rf_scores = rf.predict_proba(x_test)[
+        :, list(rf.classes_).index(-1)
+    ]
+    svm_scores = -svm.decision_function(x_test)
+    roc_auc = metrics["roc_auc"]
+    assert roc_auc["positive_class"] == -1
+    assert "predict_proba" in roc_auc["score_definition"]
+    assert roc_auc["random_forest"] == pytest.approx(
+        roc_auc_score(y_binary, rf_scores)
+    )
+    assert roc_auc["svm"] == pytest.approx(
+        roc_auc_score(y_binary, svm_scores)
+    )
+    assert 0.0 <= roc_auc["selected"] <= 1.0
+
+    mcnemar = metrics["mcnemar"]
+    y_true_array = y_test.to_numpy()
+    rf_pred = rf.predict(x_test)
+    svm_pred = svm.predict(x_test)
+    phishing_mask = y_true_array == -1
+    rf_ok = (rf_pred == y_true_array)[phishing_mask]
+    svm_ok = (svm_pred == y_true_array)[phishing_mask]
+    expected_b = int(np.sum(rf_ok & ~svm_ok))
+    expected_c = int(np.sum(~rf_ok & svm_ok))
+    assert mcnemar["subset"] == "phishing"
+    assert mcnemar["rows"] == int(phishing_mask.sum())
+    assert mcnemar["b"] == expected_b
+    assert mcnemar["c"] == expected_c
+    assert mcnemar["both_right"] == int(np.sum(rf_ok & svm_ok))
+    assert mcnemar["both_wrong"] == int(np.sum(~rf_ok & ~svm_ok))
+    assert mcnemar["rows"] == (
+        mcnemar["b"]
+        + mcnemar["c"]
+        + mcnemar["both_right"]
+        + mcnemar["both_wrong"]
+    )
+    if expected_b + expected_c:
+        assert mcnemar["chi2_continuity"] == pytest.approx(
+            (abs(expected_b - expected_c) - 1) ** 2
+            / (expected_b + expected_c)
+        )
+        assert mcnemar["p_value_exact_binomial"] == pytest.approx(
+            binomtest(expected_b, expected_b + expected_c, 0.5).pvalue
+        )
+    assert 0.0 <= mcnemar["p_value_chi2"] <= 1.0
+
+    importance = metrics["feature_importance"]
+    assert importance["model"] == "random_forest"
+    assert set(importance["all_features"]) == set(FEATURE_COLUMNS)
+    assert len(importance["all_features"]) == 30
+    assert sum(importance["all_features"].values()) == pytest.approx(
+        1.0, abs=1e-6
+    )
+    assert 0 < importance["top_n"] <= 10
+    assert len(importance["top"]) == importance["top_n"]
+    top_values = [item["importance"] for item in importance["top"]]
+    assert top_values == sorted(top_values, reverse=True)
+    rf_importance = rf.named_steps["classifier"].feature_importances_
+    for feature, value in zip(FEATURE_COLUMNS, rf_importance):
+        assert importance["all_features"][feature] == pytest.approx(
+            float(value)
+        )
+
+    # Tidak ada diagnostik seen/unseen dalam artefak metrik.
+    assert "seen" not in json.dumps(metrics).lower()
+    assert not [
+        key
+        for key in _all_keys(metrics)
+        if "seen" in key.lower()
+    ]
+
+    # Test dan data mentah tidak berubah (data mentah bahkan tidak ada).
+    assert sha256_file(test_path) == test_hash
+    assert test_path.stat().st_mtime_ns == test_mtime
+    assert not raw_path.exists()
+
+    manifest = read_json_artifact(artifacts_dir / "manifest.json")
+    assert "evaluate" in manifest["stages"]
+    stage = manifest["stages"]["evaluate"]
+    assert stage["test_read"] is True
+    assert stage["selected_model"] == "random_forest"
+    assert stage["test_rows"] == len(test_frame)
+    assert stage["plots"] == {
+        name: str(path) for name, path in result.plot_paths.items()
+    }
+    fingerprints = {
+        entry["sha256"] for entry in stage["artifacts"]
+    }
+    assert sha256_file(result.metrics_path) in fingerprints
+    for plot_path in result.plot_paths.values():
+        assert sha256_file(plot_path) in fingerprints
+
+
+def test_evaluate_reads_test_once_and_predicts_selected_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, artifacts_dir, _raw_path = _build_fixture(tmp_path)
+    test_frame = pd.read_csv(artifacts_dir / "test.csv")
+    x_test = test_frame[list(FEATURE_COLUMNS)]
+    y_test = test_frame[TARGET_COLUMN]
+
+    real_load_test = split.load_test
+    load_test_calls: list[Path] = []
+
+    def counting_load_test(artifacts_dir_arg):
+        load_test_calls.append(Path(artifacts_dir_arg))
+        return real_load_test(artifacts_dir_arg)
+
+    monkeypatch.setattr(split, "load_test", counting_load_test)
+
+    real_load_selected = train.load_selected_model
+    holder: dict[str, CountingPipeline] = {}
+
+    def counting_load_selected(artifacts_dir_arg):
+        model = _as_counting_pipeline(
+            real_load_selected(artifacts_dir_arg)
+        )
+        holder["model"] = model
+        return model
+
+    monkeypatch.setattr(
+        train, "load_selected_model", counting_load_selected
+    )
+
+    result = evaluate.run_evaluate(config)
+
+    assert len(load_test_calls) == 1
+    counting = holder["model"]
+    assert counting.predict_calls == 1
+    assert result.metrics["test"]["accuracy"] == pytest.approx(
+        accuracy_score(y_test, counting.predict(x_test))
+    )
+
+
+def test_evaluate_uses_rf_model_for_importance_when_selected_is_svm(
+    tmp_path: Path,
+) -> None:
+    config, artifacts_dir, _raw_path = _build_fixture(
+        tmp_path, selected="svm"
+    )
+    result = evaluate.run_evaluate(config)
+
+    assert result.metrics["selected_model"] == "svm"
+    assert result.metrics["feature_importance"]["model"] == "random_forest"
+
+    test_frame = pd.read_csv(artifacts_dir / "test.csv")
+    svm = train.load_svm_model(artifacts_dir)
+    svm_pred = svm.predict(test_frame[list(FEATURE_COLUMNS)])
+    assert result.metrics["test"]["accuracy"] == pytest.approx(
+        accuracy_score(test_frame[TARGET_COLUMN], svm_pred)
+    )
+
+    rf = train.load_rf_model(artifacts_dir)
+    rf_importance = rf.named_steps["classifier"].feature_importances_
+    for feature, value in zip(FEATURE_COLUMNS, rf_importance):
+        assert result.metrics["feature_importance"]["all_features"][
+            feature
+        ] == pytest.approx(float(value))
+
+
+def test_mcnemar_phishing_only_uses_phishing_rows() -> None:
+    y_true = np.array([-1, -1, -1, -1, 1, 1, 1])
+    rf_pred = np.array([-1, -1, 1, 1, 1, 1, -1])
+    svm_pred = np.array([-1, 1, -1, 1, 1, -1, -1])
+
+    result = evaluate.mcnemar_phishing(y_true, rf_pred, svm_pred)
+
+    assert result["rows"] == 4
+    assert result["b"] == 1
+    assert result["c"] == 1
+    assert result["both_right"] == 1
+    assert result["both_wrong"] == 1
+    assert result["discordant"] == 2
+    assert result["chi2_continuity"] == pytest.approx(0.5)
+    assert result["p_value_chi2"] == pytest.approx(chi2.sf(0.5, 1))
+    assert result["p_value_exact_binomial"] == pytest.approx(
+        binomtest(1, 2, 0.5).pvalue
+    )
+
+
+def test_mcnemar_without_discordant_pairs() -> None:
+    y_true = np.array([-1, -1, 1])
+    result = evaluate.mcnemar_phishing(
+        y_true, np.array([-1, -1, 1]), np.array([-1, -1, 1])
+    )
+    assert result["rows"] == 2
+    assert result["discordant"] == 0
+    assert result["chi2_continuity"] == 0.0
+    assert result["p_value_chi2"] == 1.0
+    assert result["p_value_exact_binomial"] == 1.0
+
+
+def test_cv_uses_config_folds_on_train_only(tmp_path: Path) -> None:
+    config, artifacts_dir, _raw_path = _build_fixture(tmp_path, cv_folds=3)
+    train_frame = pd.read_csv(artifacts_dir / "train.csv")
+
+    result = evaluate.run_evaluate(config)
+
+    cv = result.metrics["cv"]
+    assert cv["folds"] == 3
+    assert cv["data"] == "train"
+    assert cv["rows"] == len(train_frame)
+    assert len(cv["selected"]["folds"]) == 3
+    for block in cv["models"].values():
+        assert len(block["folds"]) == 3
+
+
+def test_evaluate_requires_test_artifact(tmp_path: Path) -> None:
+    config, artifacts_dir, _raw_path = _build_fixture(tmp_path)
+    (artifacts_dir / "test.csv").unlink()
+
+    with pytest.raises(FileNotFoundError):
+        evaluate.run_evaluate(config)
+
+
+def test_cli_evaluate_subcommand(tmp_path: Path) -> None:
+    config, artifacts_dir, _raw_path = _build_fixture(tmp_path)
+    test_hash = sha256_file(artifacts_dir / "test.csv")
+    root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(root / "src") + os.pathsep + env.get(
+        "PYTHONPATH", ""
+    )
+    env["MPLCONFIGDIR"] = "/tmp/matplotlib"
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "phishing",
+            "--config",
+            str(config.source_path),
+            "evaluate",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    stdout = completed.stdout.lower()
+    assert "evaluasi selesai" in stdout
+    assert "metrik" in stdout
+    assert "plot" in stdout
+    assert "manifest" in stdout
+    assert (artifacts_dir / "evaluate_metrics.json").is_file()
+    for filename in (
+        evaluate.PLOT_CONFUSION_MATRIX,
+        evaluate.PLOT_MODEL_COMPARISON,
+        evaluate.PLOT_FEATURE_IMPORTANCE,
+    ):
+        assert (tmp_path / "output" / filename).is_file()
+    assert sha256_file(artifacts_dir / "test.csv") == test_hash
+    manifest = read_json_artifact(artifacts_dir / "manifest.json")
+    assert manifest["stages"]["evaluate"]["test_read"] is True
