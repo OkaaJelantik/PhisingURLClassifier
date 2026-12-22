@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import joblib
+import pickle
 import pandas as pd
 import pytest
 from sklearn.ensemble import RandomForestClassifier
@@ -64,7 +64,8 @@ def fit_tiny_model(path: Path) -> None:
     )
     model.fit(pd.DataFrame(rows, columns=list(FEATURE_COLUMNS)), labels)
     path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(model, path)
+    with path.open("wb") as handle:
+        pickle.dump(model, handle)
 
 
 def profile_row(profile: str, values: list[int], label: int) -> dict[str, object]:
@@ -104,7 +105,7 @@ def prepare(
 ) -> tuple[Config, Path, Path]:
     """Siapkan model terpilih, CSV profil, dan konfigurasi hermetik."""
     artifacts_dir = tmp_path / "artifacts"
-    fit_tiny_model(artifacts_dir / "model_selected.joblib")
+    fit_tiny_model(artifacts_dir / "model_selected.pkl")
     profiles_path = tmp_path / "profiles.csv"
     write_profiles(
         profiles_path,
@@ -168,8 +169,8 @@ def test_predict_writes_artifacts_labels_and_manifest(tmp_path: Path) -> None:
     assert result.summary == summary
     assert summary["rows"] == 3
     assert summary["input_path"] == str(profiles_path)
-    assert summary["model_source"] == "model_selected.joblib"
-    assert summary["model"]["source"] == "model_selected.joblib"
+    assert summary["model_source"] == "model_selected.pkl"
+    assert summary["model"]["source"] == "model_selected.pkl"
     assert summary["model"]["name"]
     assert summary["test_read"] is False
     assert summary["test_locked"] is True
@@ -217,6 +218,18 @@ def test_predict_rejects_invalid_profile_input(
     mutate(frame).to_csv(profiles_path, index=False)
 
     with pytest.raises(PredictError, match=expected_fragment):
+        run_predict(config)
+
+    assert not (artifacts_dir / PREDICTIONS_FILENAME).exists()
+    assert not (artifacts_dir / SUMMARY_FILENAME).exists()
+
+
+def test_predict_rejects_fewer_than_three_profiles(tmp_path: Path) -> None:
+    config, artifacts_dir, _profiles_path = prepare(
+        tmp_path, rows=default_profile_rows()[:2]
+    )
+
+    with pytest.raises(PredictError, match="minimal 3"):
         run_predict(config)
 
     assert not (artifacts_dir / PREDICTIONS_FILENAME).exists()

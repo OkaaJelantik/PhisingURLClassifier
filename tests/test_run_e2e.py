@@ -190,13 +190,14 @@ def test_run_stops_on_stage_failure_with_nonzero_exit_and_no_downstream_stages(
         assert not (artifacts_dir / name).exists()
 
 
-def test_run_failure_does_not_inherit_stale_stages_from_previous_run(
+def test_run_failure_preserves_previous_manifest(
     tmp_path: Path,
 ) -> None:
     config_path, artifacts_dir = _prepare(tmp_path)
     first = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
     assert first.returncode == 0, first.stderr
-    assert tuple(read_json_artifact(artifacts_dir / "manifest.json")["stages"]) == STAGE_ORDER
+    first_manifest = read_json_artifact(artifacts_dir / "manifest.json")
+    assert tuple(first_manifest["stages"]) == STAGE_ORDER
 
     # Rusak data mentah sehingga run berikutnya gagal di preprocessing.
     raw_path = tmp_path / "raw.csv"
@@ -208,7 +209,9 @@ def test_run_failure_does_not_inherit_stale_stages_from_previous_run(
 
     assert second.returncode != 0
     manifest = read_json_artifact(artifacts_dir / "manifest.json")
-    assert tuple(manifest["stages"]) == ()
+    # Run gagal tidak boleh menghapus manifest run sukses sebelumnya.
+    assert manifest == first_manifest
+    assert tuple(manifest["stages"]) == STAGE_ORDER
     assert manifest["seed"] == 42
 
 

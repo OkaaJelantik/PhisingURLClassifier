@@ -204,7 +204,15 @@ def _handle_evaluate(config: Config) -> int:
     from .evaluate import run_evaluate
 
     result = run_evaluate(config)
+    test_metrics = result.metrics["test"]
     print("Tahap evaluasi selesai (test dievaluasi sekali).")
+    print(f"  Accuracy    : {test_metrics['accuracy']:.4f}")
+    print(f"  Precision   : {test_metrics['precision']['-1']:.4f}")
+    print(f"  Recall      : {test_metrics['recall']['-1']:.4f}")
+    print(f"  F1-Score    : {test_metrics['f1']['-1']:.4f}")
+    print(
+        f"  Confusion   : {test_metrics['confusion_matrix']['matrix']}"
+    )
     print(f"  Metrik      : {result.metrics_path}")
     for name, path in result.plot_paths.items():
         print(f"  Plot {name:<10}: {path}")

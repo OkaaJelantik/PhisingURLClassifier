@@ -6,8 +6,9 @@
 
 Setiap tahap menulis artefaknya sendiri secara atomik dan menambahkan entri ke
 satu manifest run (``artifacts/manifest.json``). Sebelum tahap pertama, manifest
-dibersihkan dengan :func:`phishing.manifest.start_manifest` sehingga run yang
-gagal di tengah tidak mewarisi entri tahap lanjutan dari run sebelumnya.
+baru disiapkan dengan :func:`phishing.manifest.start_manifest`. Bila run gagal
+di tengah, manifest run sebelumnya dipulihkan sehingga artefak run lama tetap
+tercatat dan tidak rusak.
 
 Setelah kelima tahap selesai, :func:`run_self_check` memverifikasi invariant
 eksekusi penuh dan melempar :class:`SelfCheckError` (turunan ``ValueError``)
@@ -15,7 +16,7 @@ bila ada yang gagal; CLI menangkapnya dan mengembalikan exit code 1.
 
 Invariant yang diperiksa self-check:
 
-* manifest memuat metadata run (versi, seed, ``config_sha256``) yang cocok
+* manifest memuat identitas run (versi, seed, ``config_sha256``) yang cocok
   dengan konfigurasi yang dijalankan;
 * manifest memuat tepat lima tahap berurutan;
 * setiap artefak yang dicatat manifest ada, tidak kosong, ukuran dan
@@ -36,6 +37,7 @@ atomik; artefak run sebelumnya tetap valid sampai ditimpa.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -59,6 +61,7 @@ from .manifest import (
     start_manifest,
 )
 from .predict import (
+    MIN_PROFILE_ROWS,
     PREDICTED_CODE_COLUMN,
     PREDICTIONS_FILENAME,
     SUMMARY_FILENAME as PREDICT_SUMMARY_FILENAME,
@@ -124,7 +127,7 @@ EVALUATE_PLOTS: tuple[str, ...] = (
     PLOT_FEATURE_IMPORTANCE,
 )
 
-MIN_PREDICTION_ROWS = 3
+MIN_PREDICTION_ROWS = MIN_PROFILE_ROWS
 
 # Kunci wajib artefak metrik evaluasi (lihat ``evaluate.run_evaluate``).
 METRICS_REQUIRED_KEYS: tuple[str, ...] = (
@@ -231,29 +234,29 @@ def run_self_check(config: Config) -> dict[str, Any]:
     stages = manifest.get("stages", {})
     checks: list[dict[str, Any]] = []
 
-    # 1. Metadata manifest cocok dengan konfigurasi yang dijalankan.
-    metadata_problems: list[str] = []
+    # 1. Identitas manifest cocok dengan konfigurasi yang dijalankan.
+    identity_problems: list[str] = []
     if manifest.get("manifest_version") != MANIFEST_VERSION:
-        metadata_problems.append(
+        identity_problems.append(
             f"manifest_version={manifest.get('manifest_version')!r}"
         )
     if manifest.get("version") != __version__:
-        metadata_problems.append(f"version={manifest.get('version')!r}")
+        identity_problems.append(f"version={manifest.get('version')!r}")
     if manifest.get("seed") != config.seed:
-        metadata_problems.append(
+        identity_problems.append(
             f"seed manifest={manifest.get('seed')!r}, config={config.seed!r}"
         )
     if manifest.get("config_sha256") != config_sha256(config):
-        metadata_problems.append("config_sha256 manifest != config")
+        identity_problems.append("config_sha256 manifest != config")
     if manifest.get("config") != config.raw:
-        metadata_problems.append("config manifest != isi konfigurasi")
+        identity_problems.append("config manifest != isi konfigurasi")
     _check(
         checks,
-        "manifest_metadata",
-        not metadata_problems,
+        "manifest_fields",
+        not identity_problems,
         "seed, versi, config_sha256, dan config cocok"
-        if not metadata_problems
-        else "; ".join(metadata_problems),
+        if not identity_problems
+        else "; ".join(identity_problems),
     )
 
     # 2. Manifest memuat tepat lima tahap berurutan.
@@ -557,10 +560,11 @@ def run_self_check(config: Config) -> dict[str, Any]:
 def run_all(config: Config) -> RunResult:
     """Jalankan seluruh lima tahap berurutan lalu self-check eksekusi penuh.
 
-    Manifest dibersihkan lebih dulu (:func:`start_manifest`); setiap tahap
+    Manifest baru disiapkan lebih dulu (:func:`start_manifest`); setiap tahap
     memperbarui manifest dan menulis artefaknya secara atomik. Bila satu tahap
-    gagal, error tahap tersebut diteruskan apa adanya (CLI -> exit code 1) dan
-    tahap lanjutan tidak dijalankan.
+    atau self-check gagal, manifest run sebelumnya (bila ada) dipulihkan agar
+    artefak run lama tetap tercatat; error diteruskan apa adanya (CLI -> exit
+    code 1) dan tahap lanjutan tidak dijalankan.
 
     Args:
         config: konfigurasi run yang sudah divalidasi.
@@ -574,15 +578,28 @@ def run_all(config: Config) -> RunResult:
     """
     artifacts_dir = Path(config.paths.artifacts_dir)
     manifest_path = artifacts_dir / MANIFEST_FILENAME
+    previous_manifest = (
+        manifest_path.read_bytes() if manifest_path.is_file() else None
+    )
     start_manifest(artifacts_dir, config)
 
-    preprocess_result = run_preprocess(config)
-    split_result = run_split(config)
-    train_result = run_train(config)
-    evaluate_result = run_evaluate(config)
-    predict_result = run_predict(config)
+    try:
+        preprocess_result = run_preprocess(config)
+        split_result = run_split(config)
+        train_result = run_train(config)
+        evaluate_result = run_evaluate(config)
+        predict_result = run_predict(config)
 
-    self_check = run_self_check(config)
+        self_check = run_self_check(config)
+    except BaseException:
+        if previous_manifest is not None:
+            tmp_path = manifest_path.with_name(
+                f".{manifest_path.name}.restore.tmp"
+            )
+            tmp_path.write_bytes(previous_manifest)
+            os.replace(tmp_path, manifest_path)
+        raise
+
     manifest = load_manifest(artifacts_dir)
     return RunResult(
         manifest_path=manifest_path,

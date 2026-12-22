@@ -20,9 +20,9 @@ Aturan (ADR 0004):
 
 Artefak yang ditulis (semua di ``artifacts_dir``):
 
-* ``model_selected.joblib`` — model terpilih, sudah di-refit train+validation.
-* ``model_rf.joblib`` — Random Forest terbaik, di-refit train+validation.
-* ``model_svm.joblib`` — SVM terbaik (scaling di dalam pipeline), di-refit
+* ``model_selected.pkl`` — model terpilih, sudah di-refit train+validation.
+* ``model_rf.pkl`` — Random Forest terbaik, di-refit train+validation.
+* ``model_svm.pkl`` — SVM terbaik (scaling di dalam pipeline), di-refit
   train+validation.
 * ``best_params.json`` — parameter terbaik per kandidat + model terpilih.
 * ``train_summary.json`` — ringkasan tuning, metrik validation, jumlah baris,
@@ -34,7 +34,6 @@ Loader untuk tahap berikutnya (#16/#17)::
 
     from phishing.train import (
         load_best_params,
-        load_models,
         load_selected_model,
         load_train_summary,
     )
@@ -54,7 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-import joblib
+import pickle
 import pandas as pd
 from sklearn.base import clone
 from sklearn.dummy import DummyClassifier
@@ -77,9 +76,9 @@ from .manifest import MANIFEST_FILENAME, record_stage
 from .preprocess import CLASSES, FEATURE_COLUMNS, TARGET_COLUMN
 from .split import load_train_validation
 
-SELECTED_MODEL_FILENAME = "model_selected.joblib"
-RF_MODEL_FILENAME = "model_rf.joblib"
-SVM_MODEL_FILENAME = "model_svm.joblib"
+SELECTED_MODEL_FILENAME = "model_selected.pkl"
+RF_MODEL_FILENAME = "model_rf.pkl"
+SVM_MODEL_FILENAME = "model_svm.pkl"
 BEST_PARAMS_FILENAME = "best_params.json"
 SUMMARY_FILENAME = "train_summary.json"
 
@@ -359,31 +358,36 @@ def _refit(candidate: CandidateResult, frame: pd.DataFrame) -> Pipeline:
     return estimator
 
 
-def _write_joblib(path: str | Path, payload: Any) -> Path:
-    """Tulis objek joblib secara atomik (berkas sementara lalu ``os.replace``)."""
+def _write_pickle(path: str | Path, payload: Any) -> Path:
+    """Tulis objek Python secara atomik (berkas sementara lalu ``os.replace``)."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
-    )
-    os.close(fd)
-    tmp_path = Path(tmp_name)
+    tmp_path: Path | None = None
     try:
-        joblib.dump(payload, tmp_path)
+        with tempfile.NamedTemporaryFile(
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            pickle.dump(payload, handle, protocol=pickle.HIGHEST_PROTOCOL)
         os.replace(tmp_path, target)
     except BaseException:
-        tmp_path.unlink(missing_ok=True)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
         raise
     return target
 
 
-def _load_joblib(path: Path, stage_hint: str = "train"):
+def _load_pickle(path: Path, stage_hint: str = "train"):
     if not path.is_file():
         raise FileNotFoundError(
             f"Artefak tidak ditemukan: {path}. Jalankan tahap {stage_hint} "
             "terlebih dahulu."
         )
-    return joblib.load(path)
+    with path.open("rb") as handle:
+        return pickle.load(handle)
 
 
 def _class_distribution(frame: pd.DataFrame) -> dict[str, int]:
@@ -450,14 +454,14 @@ def run_train(config: Config) -> TrainResult:
         for name, candidate in candidates.items()
     }
 
-    selected_model_path = _write_joblib(
+    selected_model_path = _write_pickle(
         artifacts_dir / SELECTED_MODEL_FILENAME, final_models[selected_model]
     )
-    rf_model_path = _write_joblib(
+    rf_model_path = _write_pickle(
         artifacts_dir / RF_MODEL_FILENAME,
         final_models[CANDIDATE_RANDOM_FOREST],
     )
-    svm_model_path = _write_joblib(
+    svm_model_path = _write_pickle(
         artifacts_dir / SVM_MODEL_FILENAME, final_models[CANDIDATE_SVM]
     )
 
@@ -571,26 +575,17 @@ def run_train(config: Config) -> TrainResult:
 
 def load_selected_model(artifacts_dir: str | Path):
     """Muat model terpilih (sudah di-refit train+validation)."""
-    return _load_joblib(Path(artifacts_dir) / SELECTED_MODEL_FILENAME)
+    return _load_pickle(Path(artifacts_dir) / SELECTED_MODEL_FILENAME)
 
 
 def load_rf_model(artifacts_dir: str | Path):
     """Muat model Random Forest final (refit train+validation)."""
-    return _load_joblib(Path(artifacts_dir) / RF_MODEL_FILENAME)
+    return _load_pickle(Path(artifacts_dir) / RF_MODEL_FILENAME)
 
 
 def load_svm_model(artifacts_dir: str | Path):
     """Muat model SVM final (refit train+validation, scaler di pipeline)."""
-    return _load_joblib(Path(artifacts_dir) / SVM_MODEL_FILENAME)
-
-
-def load_models(artifacts_dir: str | Path) -> dict[str, Any]:
-    """Muat ketiga artefak model sebagai mapping nama kandidat -> estimator."""
-    return {
-        CANDIDATE_RANDOM_FOREST: load_rf_model(artifacts_dir),
-        CANDIDATE_SVM: load_svm_model(artifacts_dir),
-        "selected": load_selected_model(artifacts_dir),
-    }
+    return _load_pickle(Path(artifacts_dir) / SVM_MODEL_FILENAME)
 
 
 def load_best_params(artifacts_dir: str | Path) -> dict[str, Any]:

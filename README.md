@@ -117,7 +117,7 @@ Setiap subcommand menerima `--config`/`-c` (default `configs/train.toml`). Tahap
 uv run jupyter lab src/demo.ipynb
 ```
 
-Notebook mengimpor library `phishing` yang sama dengan CLI, memakai `configs/train.toml`, dan membaca artefak hasil `run`. Untuk menjalankan ulang seluruh workflow dari notebook, ubah `RUN_WORKFLOW = True` agar sel memanggil `run_all(config)` (jalur yang sama dengan `python -m phishing run`).
+Notebook mengimpor library `phishing` yang sama dengan CLI, memakai `configs/train.toml`, dan membaca artefak hasil `run`. Bila artefak belum ada (checkout bersih), notebook otomatis menjalankan `run_all(config)` agar tetap hidup; ubah `RUN_WORKFLOW = True` untuk memaksa menjalankan ulang seluruh workflow.
 
 ### Menjalankan Tes
 
@@ -136,11 +136,11 @@ Semua tahap dipanggil oleh `phishing.run.run_all(config)` dan bisa juga dijalank
 
 1. **Preprocessing** (`phishing.preprocess.run_preprocess`) — memvalidasi skema data mentah (kolom wajib, 30 fitur numerik `{-1, 0, 1}`, target `class` `{-1, 1}`, tanpa missing value), membuang kolom `Index`, lalu melakukan dedupe per pola fitur dengan suara terbanyak dan membuang pola seri. Data mentah tidak diubah. Keluaran: `artifacts/preprocessed.csv`, `artifacts/preprocess_summary.json`.
 2. **Split** (`phishing.split.run_split`) — membagi data bersih secara terstratifikasi dan deterministik 70% train / 15% validation / 15% test dengan seed dari konfigurasi, tanpa pola fitur yang berbagi antar-himpunan. Test dikunci sampai evaluasi akhir. Keluaran: `artifacts/train.csv`, `artifacts/validation.csv`, `artifacts/test.csv`, `artifacts/split_summary.json`.
-3. **Training** (`phishing.train.run_train`) — menyiapkan kandidat Dummy (`most_frequent`), Random Forest, dan SVM RBF (`StandardScaler` di dalam pipeline); melakukan `GridSearchCV` 5-fold terstratifikasi di train; memilih model berdasarkan F1 kelas phishing di validation (accuracy sebagai tie-break); me-refit konfigurasi terbaik di train+validation. Test tidak dibaca. Keluaran: `artifacts/model_rf.joblib`, `artifacts/model_svm.joblib`, `artifacts/model_selected.joblib`, `artifacts/best_params.json`, `artifacts/train_summary.json`.
+3. **Training** (`phishing.train.run_train`) — menyiapkan kandidat Dummy (`most_frequent`), Random Forest, dan SVM RBF (`StandardScaler` di dalam pipeline); melakukan `GridSearchCV` 5-fold terstratifikasi di train; memilih model berdasarkan F1 kelas phishing di validation (accuracy sebagai tie-break); me-refit konfigurasi terbaik di train+validation. Test tidak dibaca. Keluaran: `artifacts/model_rf.pkl`, `artifacts/model_svm.pkl`, `artifacts/model_selected.pkl`, `artifacts/best_params.json`, `artifacts/train_summary.json`.
 4. **Evaluasi** (`phishing.evaluate.run_evaluate`) — mengevaluasi model terpilih sekali pada test terkunci: accuracy, precision, recall, F1 per kelas, macro, classification report, confusion matrix, dan Wilson 95% CI; 5-fold CV di train, ROC-AUC, McNemar post-hoc RF vs SVM, serta feature importance Random Forest. Keluaran: `artifacts/evaluate_metrics.json` dan `output/confusion_matrix_best.png`, `output/model_comparison.png`, `output/feature_importance.png`.
-5. **Prediksi** (`phishing.predict.run_predict`) — membaca minimal 3 profil dari `samples/profiles.csv`, memakai `model_selected.joblib`, lalu menulis `artifacts/predictions.csv` (kolom `profile`, `true_class`, `predicted_code`, `predicted_label`, `correct`) dan `artifacts/predict_summary.json`.
+5. **Prediksi** (`phishing.predict.run_predict`) — membaca minimal 3 profil dari `samples/profiles.csv` (input lebih pendek ditolak), memakai `model_selected.pkl`, lalu menulis `artifacts/predictions.csv` (kolom `profile`, `true_class`, `predicted_code`, `predicted_label`, `correct`) dan `artifacts/predict_summary.json`.
 
-Orkestrasi `run` membersihkan `artifacts/manifest.json` lewat `start_manifest`, menambahkan entri tiap tahap lewat `record_stage`, dan menutup dengan `run_self_check` (13 cek: metadata manifest, urutan lima tahap, artefak + sidik jari, test terkunci saat training, kelengkapan metrik, konsistensi model terpilih, konsistensi metrik manifest, validitas prediksi, dan provenance data). Bila satu tahap gagal, tahap lanjutan tidak dijalankan dan CLI mengembalikan exit code non-nol.
+Orkestrasi `run` menyiapkan `artifacts/manifest.json` baru lewat `start_manifest`, menambahkan entri tiap tahap lewat `record_stage`, dan menutup dengan `run_self_check` (13 cek: identitas manifest, urutan lima tahap, artefak + sidik jari, test terkunci saat training, kelengkapan metrik, konsistensi model terpilih, konsistensi metrik manifest, validitas prediksi, dan provenance data). Bila satu tahap gagal, tahap lanjutan tidak dijalankan, manifest run sukses sebelumnya dipulihkan, dan CLI mengembalikan exit code non-nol.
 
 Setiap tahap menulis artefak secara atomik dan mencatat manifest run di `artifacts/manifest.json`: versi manifest, versi paket, versi Python, seed, path dan hash konfigurasi, isi konfigurasi, serta daftar tahap dengan waktu selesai dan daftar artefak (path, SHA-256, ukuran).
 
@@ -167,8 +167,8 @@ Path relatif di konfigurasi diresolusikan terhadap direktori kerja; jalankan CLI
 | `artifacts/preprocess_summary.json` | jumlah baris/pola, duplikat, pola konflik, pola seri, distribusi kelas, SHA-256 data mentah |
 | `artifacts/train.csv`, `validation.csv`, `test.csv` | himpunan hasil split 70/15/15 |
 | `artifacts/split_summary.json` | rasio, seed, jumlah baris/kelas, hash sumber, status test terkunci |
-| `artifacts/model_rf.joblib`, `model_svm.joblib` | model kandidat RF dan SVM terbaik (refit train+validation) |
-| `artifacts/model_selected.joblib` | model terpilih untuk evaluasi dan prediksi |
+| `artifacts/model_rf.pkl`, `model_svm.pkl` | model kandidat RF dan SVM terbaik (refit train+validation) |
+| `artifacts/model_selected.pkl` | model terpilih untuk evaluasi dan prediksi |
 | `artifacts/best_params.json` | parameter terbaik tiap kandidat dan model terpilih |
 | `artifacts/train_summary.json` | ringkasan tuning, pemilihan, `test_read=false` |
 | `artifacts/evaluate_metrics.json` | metrik test, classification report, confusion matrix, CV, ROC-AUC, McNemar, feature importance |

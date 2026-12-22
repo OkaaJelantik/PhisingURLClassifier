@@ -10,8 +10,10 @@ Aturan (ADR 0008):
   Kolom identitas profil (``profile`` atau ``name``) wajib ada. Kolom target
   ``class`` opsional; bila ada, domainnya divalidasi ``{-1, 1}`` dan dipakai
   untuk membandingkan prediksi dengan kelas acuan.
+* Input wajib memuat minimal tiga profil; daftar yang lebih pendek ditolak
+  agar demo tetap bermakna.
 * Prediksi memakai model terpilih yang sudah di-refit train+validation
-  (``artifacts/model_selected.joblib`` lewat
+  (``artifacts/model_selected.pkl`` lewat
   :func:`phishing.train.load_selected_model`). Tahap ini tidak pernah membaca
   atau mengubah ``artifacts/test.csv``; test tetap terkunci untuk evaluasi.
 
@@ -57,6 +59,7 @@ from .train import SELECTED_MODEL_FILENAME, load_selected_model, load_train_summ
 # Nama kolom identitas profil yang diterima pada CSV sampel.
 PROFILE_COLUMNS: tuple[str, ...] = ("profile", "name")
 PROFILE_ID_COLUMN = "profile"
+MIN_PROFILE_ROWS = 3
 PREDICTIONS_FILENAME = "predictions.csv"
 SUMMARY_FILENAME = "predict_summary.json"
 
@@ -275,6 +278,11 @@ def run_predict(config: Config) -> PredictResult:
     frame = load_profile_frame(samples_path)
     input_sha256_before = sha256_file(samples_path)
     identifier = validate_profile_frame(frame)
+    if len(frame) < MIN_PROFILE_ROWS:
+        raise PredictError(
+            f"Berkas profil sampel harus memuat minimal {MIN_PROFILE_ROWS} "
+            f"baris; ditemukan {len(frame)} baris: {samples_path}"
+        )
 
     model_path = artifacts_dir / SELECTED_MODEL_FILENAME
     model = load_selected_model(artifacts_dir)

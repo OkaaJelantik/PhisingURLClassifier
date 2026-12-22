@@ -90,8 +90,8 @@ def _artifact_entry(artifacts_dir: Path, artifact: str | Path) -> dict[str, Any]
     }
 
 
-def _manifest_metadata(config: Config) -> dict[str, Any]:
-    """Metadata run yang sama untuk setiap manifest yang ditulis."""
+def _manifest_run_fields(config: Config) -> dict[str, Any]:
+    """Identitas run yang sama untuk setiap manifest yang ditulis."""
     return {
         "manifest_version": MANIFEST_VERSION,
         "version": __version__,
@@ -109,7 +109,7 @@ def start_manifest(
     """Mulai manifest baru untuk satu eksekusi ``run`` penuh.
 
     Manifest lama ditimpa secara atomik dengan manifest bersih yang hanya
-    memuat metadata run dan ``stages`` kosong. Setiap tahap kemudian menambah
+    memuat identitas run dan ``stages`` kosong. Setiap tahap kemudian menambah
     entrinya lewat :func:`record_stage`. Tahap yang gagal tidak meninggalkan
     entri tahap lanjutan dari run sebelumnya.
 
@@ -120,7 +120,7 @@ def start_manifest(
     Returns:
         Manifest bersih yang sudah ditulis ke disk.
     """
-    manifest: dict[str, Any] = _manifest_metadata(config)
+    manifest: dict[str, Any] = _manifest_run_fields(config)
     manifest["stages"] = {}
     write_json_artifact(manifest_path(artifacts_dir), manifest)
     return manifest
@@ -141,14 +141,14 @@ def record_stage(
         stage: nama tahap, misalnya ``"preprocess"``.
         config: konfigurasi run yang sudah divalidasi.
         artifact_paths: berkas yang dihasilkan tahap ini.
-        extra: metadata tambahan khusus tahap (misalnya ringkasan).
+        extra: data tambahan khusus tahap (misalnya ringkasan).
 
     Returns:
         Manifest lengkap yang sudah ditulis ke disk.
     """
     artifacts_dir = Path(artifacts_dir)
     manifest = load_manifest(artifacts_dir)
-    manifest.update(_manifest_metadata(config))
+    manifest.update(_manifest_run_fields(config))
 
     stage_entry: dict[str, Any] = {
         "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

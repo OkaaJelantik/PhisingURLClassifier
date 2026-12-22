@@ -9,16 +9,16 @@ mengubah artefak test.
 from __future__ import annotations
 
 import json
+import math
 import os
+import pickle
 import subprocess
 import sys
 from pathlib import Path
 
-import joblib
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.stats import binomtest, chi2
 from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
@@ -36,6 +36,23 @@ from phishing.artifacts import read_json_artifact, sha256_file
 from phishing.config import Config, load_config
 from phishing.preprocess import FEATURE_COLUMNS, TARGET_COLUMN
 from phishing.train import build_random_forest_pipeline, build_svm_pipeline
+
+
+def _binom_two_sided_pvalue(successes: int, trials: int) -> float:
+    """P-value binomial dua sisi p=0.5 sebagai pembanding independen."""
+    if trials <= 0:
+        return 1.0
+    denominator = 2.0 ** trials
+    observed = math.comb(trials, successes) / denominator
+    threshold = observed * (1.0 + 1e-7)
+    return min(
+        1.0,
+        sum(
+            math.comb(trials, k) / denominator
+            for k in range(trials + 1)
+            if math.comb(trials, k) / denominator <= threshold
+        ),
+    )
 
 
 def _build_fixture(
@@ -74,9 +91,13 @@ def _build_fixture(
     svm.set_params(classifier__C=1.0, classifier__gamma="scale")
     svm.fit(features, target)
     models = {"random_forest": rf, "svm": svm}
-    joblib.dump(models[selected], artifacts_dir / train.SELECTED_MODEL_FILENAME)
-    joblib.dump(rf, artifacts_dir / train.RF_MODEL_FILENAME)
-    joblib.dump(svm, artifacts_dir / train.SVM_MODEL_FILENAME)
+    for path, model in (
+        (artifacts_dir / train.SELECTED_MODEL_FILENAME, models[selected]),
+        (artifacts_dir / train.RF_MODEL_FILENAME, rf),
+        (artifacts_dir / train.SVM_MODEL_FILENAME, svm),
+    ):
+        with path.open("wb") as handle:
+            pickle.dump(model, handle)
 
     raw_path = tmp_path / "raw_never_read.csv"
     config_path = write_config(
@@ -258,7 +279,7 @@ def test_run_evaluate_writes_complete_metrics_artifacts_and_manifest(
             / (expected_b + expected_c)
         )
         assert mcnemar["p_value_exact_binomial"] == pytest.approx(
-            binomtest(expected_b, expected_b + expected_c, 0.5).pvalue
+            _binom_two_sided_pvalue(expected_b, expected_b + expected_c)
         )
     assert 0.0 <= mcnemar["p_value_chi2"] <= 1.0
 
@@ -390,9 +411,11 @@ def test_mcnemar_phishing_only_uses_phishing_rows() -> None:
     assert result["both_wrong"] == 1
     assert result["discordant"] == 2
     assert result["chi2_continuity"] == pytest.approx(0.5)
-    assert result["p_value_chi2"] == pytest.approx(chi2.sf(0.5, 1))
+    assert result["p_value_chi2"] == pytest.approx(
+        math.erfc(math.sqrt(0.5 / 2.0))
+    )
     assert result["p_value_exact_binomial"] == pytest.approx(
-        binomtest(1, 2, 0.5).pvalue
+        _binom_two_sided_pvalue(1, 2)
     )
 
 
@@ -463,6 +486,11 @@ def test_cli_evaluate_subcommand(tmp_path: Path) -> None:
     assert "metrik" in stdout
     assert "plot" in stdout
     assert "manifest" in stdout
+    assert "accuracy" in stdout
+    assert "precision" in stdout
+    assert "recall" in stdout
+    assert "f1-score" in stdout
+    assert "confusion" in stdout
     assert (artifacts_dir / "evaluate_metrics.json").is_file()
     for filename in (
         evaluate.PLOT_CONFUSION_MATRIX,

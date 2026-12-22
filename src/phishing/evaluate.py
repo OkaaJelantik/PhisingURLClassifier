@@ -5,7 +5,7 @@ Aturan (ADR 0005):
 * Input adalah artefak ``train.csv``, ``validation.csv``, dan ``test.csv``
   hasil tahap split. Test terkunci hanya dibaca di tahap ini dan tidak pernah
   diubah.
-* Model terpilih (``model_selected.joblib``, hasil refit train+validation)
+* Model terpilih (``model_selected.pkl``, hasil refit train+validation)
   diprediksi tepat satu kali pada test. Prediksi yang sama dipakai untuk
   seluruh metrik test.
 * Metrik test: accuracy, precision/recall/F1 per kelas ``-1`` dan ``1`` beserta
@@ -21,8 +21,9 @@ Aturan (ADR 0005):
 * McNemar post-hoc Random Forest vs SVM dijalankan **hanya pada baris test
   berkelas phishing (-1)**: ``b`` = RF benar & SVM salah, ``c`` = RF salah &
   SVM benar; dilaporkan ``both_right``, ``both_wrong``, chi-square dengan
-  koreksi kontinuitas, dan p-value binomial eksak dua sisi.
-* Feature importance memakai model Random Forest final (``model_rf.joblib``),
+  koreksi kontinuitas, dan p-value binomial eksak dua sisi (dihitung dengan
+  jumlah peluang kategori yang tidak lebih besar dari peluang teramati).
+* Feature importance memakai model Random Forest final (``model_rf.pkl``),
   termasuk saat model terpilih adalah SVM, untuk seluruh 30 fitur.
 * Tidak ada diagnostik seen/unseen (ADR 0005).
 * Plot PNG ditulis ke ``paths.output_dir``: ``confusion_matrix_best.png``,
@@ -36,6 +37,7 @@ tiga PNG di direktori output, dan entri tahap ``evaluate`` di
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,7 +57,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy.stats import binomtest, chi2
 from sklearn.base import clone
 from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import RandomForestClassifier
@@ -182,6 +183,32 @@ def wilson_interval(
         "high": float(min(1.0, center + half)),
         "z": float(z),
     }
+
+
+def _chi2_survival_1df(statistic: float) -> float:
+    """Nilai survival chi-square 1 derajat kebebasan tanpa SciPy."""
+    if statistic <= 0.0:
+        return 1.0
+    return float(math.erfc(math.sqrt(statistic / 2.0)))
+
+
+def _exact_binomial_two_sided_pvalue(successes: int, trials: int) -> float:
+    """P-value binomial dua sisi ``p=0.5`` secara eksak tanpa SciPy.
+
+    P-value adalah jumlah peluang kategori yang tidak lebih besar dari peluang
+    kategori teramati (definisi dua sisi yang sama dengan ``scipy.stats.binomtest``).
+    """
+    if trials <= 0:
+        return 1.0
+    denominator = 2.0 ** trials
+    observed = math.comb(trials, successes) / denominator
+    threshold = observed * (1.0 + 1e-7)
+    total = 0.0
+    for k in range(trials + 1):
+        probability = math.comb(trials, k) / denominator
+        if probability <= threshold:
+            total += probability
+    return float(min(1.0, total))
 
 
 def phishing_scores(model: Any, features: pd.DataFrame) -> np.ndarray:
@@ -356,10 +383,8 @@ def mcnemar_phishing(
 
     if discordant > 0:
         chi2_stat = (abs(b - c) - 1) ** 2 / discordant
-        p_chi2 = float(chi2.sf(chi2_stat, 1))
-        p_exact = float(
-            binomtest(b, discordant, 0.5, alternative="two-sided").pvalue
-        )
+        p_chi2 = _chi2_survival_1df(chi2_stat)
+        p_exact = _exact_binomial_two_sided_pvalue(b, discordant)
     else:
         chi2_stat = 0.0
         p_chi2 = 1.0

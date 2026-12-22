@@ -1,3 +1,5 @@
 # Cakupan evaluasi: CV, ROC-AUC, McNemar, feature importance; tanpa seen/unseen
 
 Setelah dedupe pola fitur, setiap pola test otomatis tidak pernah terlihat di train, sehingga diagnostik seen/unseen kehilangan makna dan dihapus. Evaluasi akhir mempertahankan 5-fold CV di train, ROC-AUC, feature importance Random Forest, dan McNemar sebagai analisis post-hoc deskriptif antara Random Forest dan SVM pada test. Skrip `output/analisis_tambahan.py` dilebur ke tahap evaluasi lalu dihapus karena menduplikasi load/split/train. Alternatif mempertahankan skrip terpisah ditolak karena logika training bercabang dua.
+
+Catatan implementasi: sesuai ticket #16, McNemar dijalankan hanya pada baris test berkelas phishing (`class = -1`) agar perbandingan fokus pada kelas minoritas yang menjadi tujuan utama deteksi. Keputusan ini mempersempit bunyi spesifikasi yang menyebut perbandingan pada test secara umum; cakupan baris yang dipakai dicatat eksplisit di `evaluate_metrics.json` (`mcnemar.rows` dan `mcnemar.subset`).
