@@ -33,6 +33,80 @@ def test_repository_config_has_required_parameters() -> None:
     }
     assert set(config.tuning.svm) >= {"C", "gamma"}
     assert config.raw["seed"] == 42
+    assert config.acceptance.min_accuracy == pytest.approx(0.90)
+    assert config.acceptance.min_f1_phishing == pytest.approx(0.95)
+
+
+def test_acceptance_defaults_when_section_absent(
+    tmp_path: Path, raw_csv: Path
+) -> None:
+    path = write_config(
+        tmp_path / "train.toml",
+        raw_data=raw_csv,
+        artifacts_dir=tmp_path / "artifacts",
+    )
+
+    config = load_config(path)
+
+    assert config.acceptance.min_accuracy == pytest.approx(0.90)
+    assert config.acceptance.min_f1_phishing == pytest.approx(0.95)
+
+
+def test_acceptance_thresholds_can_be_overridden(
+    tmp_path: Path, raw_csv: Path
+) -> None:
+    path = write_config(
+        tmp_path / "train.toml",
+        raw_data=raw_csv,
+        artifacts_dir=tmp_path / "artifacts",
+        extra="\n[acceptance]\nmin_accuracy = 0.80\nmin_f1_phishing = 0.85\n",
+    )
+
+    config = load_config(path)
+
+    assert config.acceptance.min_accuracy == pytest.approx(0.80)
+    assert config.acceptance.min_f1_phishing == pytest.approx(0.85)
+
+
+def test_acceptance_partial_section_keeps_missing_default(
+    tmp_path: Path, raw_csv: Path
+) -> None:
+    path = write_config(
+        tmp_path / "train.toml",
+        raw_data=raw_csv,
+        artifacts_dir=tmp_path / "artifacts",
+        extra="\n[acceptance]\nmin_accuracy = 0.75\n",
+    )
+
+    config = load_config(path)
+
+    assert config.acceptance.min_accuracy == pytest.approx(0.75)
+    assert config.acceptance.min_f1_phishing == pytest.approx(0.95)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("min_accuracy", "1.5"),
+        ("min_f1_phishing", "-0.1"),
+        ("min_accuracy", "\"0.9\""),
+        ("min_f1_phishing", "true"),
+    ],
+)
+def test_acceptance_threshold_out_of_range_or_not_number_is_rejected(
+    tmp_path: Path, raw_csv: Path, key: str, value: str
+) -> None:
+    path = write_config(
+        tmp_path / "train.toml",
+        raw_data=raw_csv,
+        artifacts_dir=tmp_path / "artifacts",
+        extra=f"\n[acceptance]\n{key} = {value}\n",
+    )
+
+    with pytest.raises(ConfigError, match=key) as excinfo:
+        load_config(path)
+    message = str(excinfo.value).lower()
+    assert "0..1" in message or "0 sampai 1" in message
 
 
 def test_missing_seed_is_reported(tmp_path: Path) -> None:

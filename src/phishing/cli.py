@@ -217,11 +217,25 @@ def _handle_evaluate(config: Config) -> int:
         "  Average precision (mAP): "
         f"{result.metrics['average_precision']['selected']:.4f}"
     )
+    _print_acceptance(result.metrics["acceptance"])
     print(f"  Metrik      : {result.metrics_path}")
     for name, path in result.plot_paths.items():
         print(f"  Plot {name:<10}: {path}")
     print(f"  Manifest    : {result.manifest_path}")
     return 0
+
+
+def _print_acceptance(acceptance: dict) -> None:
+    """Cetak status kriteria penerimaan beserta target, capaian, selisih."""
+    status = "LULUS" if acceptance["passed"] else "TIDAK LULUS"
+    print(f"  Acceptance  : {status}")
+    for name, item in acceptance["criteria"].items():
+        verdict = "lulus" if item["pass"] else "tidak lulus"
+        print(
+            f"    {name:<12}: target={item['target']:.4f}, "
+            f"capaian={item['achieved']:.4f}, "
+            f"selisih={item['difference']:+.4f} -> {verdict}"
+        )
 
 
 def _print_prediction_scores(summary: dict) -> None:
@@ -304,6 +318,7 @@ def _handle_run(config: Config) -> int:
         "  Average precision (mAP): "
         f"{metrics['average_precision']['selected']:.4f}"
     )
+    _print_acceptance(metrics["acceptance"])
     print(f"  Metrik      : {result.evaluate.metrics_path}")
     for name, path in result.evaluate.plot_paths.items():
         print(f"  Plot {name:<10}: {path}")

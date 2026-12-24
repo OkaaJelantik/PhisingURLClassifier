@@ -27,6 +27,9 @@ Invariant yang diperiksa self-check:
   CV, ROC-AUC, average precision, McNemar, feature importance); blok average
   precision harus memuat model terpilih, Random Forest, dan SVM dengan nilai
   di rentang 0..1 serta definisi skor yang sama dengan ROC-AUC;
+* blok acceptance memuat kriteria accuracy dan f1_phishing dengan target
+  sesuai konfigurasi, capaian sesuai metrik test, selisih = capaian - target,
+  status lulus/tidak lulus per kriteria, dan status keseluruhan yang konsisten;
 * model terpilih konsisten antara ringkasan training, metrik evaluasi, dan
   manifest;
 * artefak prediksi memuat minimal tiga profil dengan kode ``{-1, 1}``, kolom
@@ -150,6 +153,7 @@ METRICS_REQUIRED_KEYS: tuple[str, ...] = (
     "average_precision",
     "mcnemar",
     "feature_importance",
+    "acceptance",
     "test_read",
 )
 TEST_METRICS_REQUIRED_KEYS: tuple[str, ...] = (
@@ -221,6 +225,141 @@ def _resolve_artifact(
     if plot_candidate.exists():
         return plot_candidate
     return path
+
+
+def _acceptance_problems(metrics: dict[str, Any], config: Config) -> list[str]:
+    """Periksa keberadaan dan konsistensi blok acceptance terhadap konfigurasi
+    dan metrik test."""
+    problems: list[str] = []
+    block = metrics.get("acceptance")
+    if not isinstance(block, dict):
+        return ["blok 'acceptance' tidak ada"]
+    criteria = block.get("criteria")
+    if not isinstance(criteria, dict):
+        return ["blok 'acceptance.criteria' tidak ada"]
+    config_block = block.get("config")
+    expected_targets = {
+        "accuracy": float(config.acceptance.min_accuracy),
+        "f1_phishing": float(config.acceptance.min_f1_phishing),
+    }
+    expected_config = {
+        "min_accuracy": expected_targets["accuracy"],
+        "min_f1_phishing": expected_targets["f1_phishing"],
+    }
+    if not isinstance(config_block, dict):
+        problems.append("blok 'acceptance.config' tidak ada")
+    else:
+        for key, expected in expected_config.items():
+            value = config_block.get(key)
+            if (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or abs(float(value) - expected) > 1e-12
+            ):
+                problems.append(
+                    f"acceptance.config.{key}={value!r} != {expected!r}"
+                )
+    test_block = metrics.get("test") if isinstance(metrics.get("test"), dict) else {}
+    f1_block = test_block.get("f1") if isinstance(test_block.get("f1"), dict) else {}
+    expected_achieved = {
+        "accuracy": test_block.get("accuracy"),
+        "f1_phishing": f1_block.get("-1"),
+    }
+    checked: list[str] = []
+    for name, target in expected_targets.items():
+        item = criteria.get(name)
+        if not isinstance(item, dict):
+            problems.append(f"acceptance.criteria.{name} tidak ada")
+            continue
+        checked.append(name)
+        achieved_expected = expected_achieved[name]
+        target_value = item.get("target")
+        achieved_value = item.get("achieved")
+        difference_value = item.get("difference")
+        pass_value = item.get("pass")
+        for label, value in (
+            ("target", target_value),
+            ("achieved", achieved_value),
+            ("difference", difference_value),
+        ):
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                problems.append(
+                    f"acceptance.criteria.{name}.{label}={value!r} bukan angka"
+                )
+        if not isinstance(pass_value, bool):
+            problems.append(
+                f"acceptance.criteria.{name}.pass={pass_value!r} bukan boolean"
+            )
+        if (
+            isinstance(target_value, (int, float))
+            and not isinstance(target_value, bool)
+            and abs(float(target_value) - target) > 1e-12
+        ):
+            problems.append(
+                f"acceptance.criteria.{name}.target={target_value!r} != {target!r}"
+            )
+        if (
+            achieved_expected is None
+            or not isinstance(achieved_value, (int, float))
+            or isinstance(achieved_value, bool)
+            or abs(float(achieved_value) - float(achieved_expected)) > 1e-12
+        ):
+            problems.append(
+                f"acceptance.criteria.{name}.achieved={achieved_value!r} "
+                f"!= {achieved_expected!r}"
+            )
+        elif (
+            isinstance(target_value, (int, float))
+            and not isinstance(target_value, bool)
+            and (
+                not isinstance(difference_value, (int, float))
+                or isinstance(difference_value, bool)
+                or abs(
+                    float(difference_value)
+                    - (float(achieved_value) - float(target_value))
+                )
+                > 1e-12
+            )
+        ):
+            problems.append(
+                f"acceptance.criteria.{name}.difference={difference_value!r} "
+                "tidak sama dengan achieved - target"
+            )
+        if (
+            isinstance(pass_value, bool)
+            and isinstance(target_value, (int, float))
+            and not isinstance(target_value, bool)
+            and isinstance(achieved_value, (int, float))
+            and not isinstance(achieved_value, bool)
+        ):
+            expected_pass = float(achieved_value) >= float(target_value)
+            if pass_value is not expected_pass:
+                problems.append(
+                    f"acceptance.criteria.{name}.pass={pass_value!r} "
+                    f"tidak sesuai capaian"
+                )
+    failed_expected = [
+        name
+        for name in checked
+        if isinstance(criteria.get(name), dict)
+        and criteria[name].get("pass") is False
+    ]
+    failed_reported = block.get("failed_criteria")
+    if not isinstance(failed_reported, list):
+        problems.append("acceptance.failed_criteria bukan list")
+    elif failed_reported != failed_expected:
+        problems.append(
+            f"acceptance.failed_criteria={failed_reported!r} != {failed_expected!r}"
+        )
+    passed_reported = block.get("passed")
+    passed_expected = not failed_expected and len(checked) == len(expected_targets)
+    if not isinstance(passed_reported, bool):
+        problems.append("acceptance.passed bukan boolean")
+    elif passed_reported is not passed_expected:
+        problems.append(
+            f"acceptance.passed={passed_reported!r} != {passed_expected!r}"
+        )
+    return problems
 
 
 def run_self_check(config: Config) -> dict[str, Any]:
@@ -431,6 +570,17 @@ def run_self_check(config: Config) -> dict[str, Any]:
         "test_read=true dan kunci metrik lengkap"
         if not metrics_problems
         else "; ".join(metrics_problems),
+    )
+
+    # 5b. Blok acceptance ada dan konsisten dengan konfigurasi serta metrik.
+    acceptance_problems = _acceptance_problems(metrics, config)
+    _check(
+        checks,
+        "acceptance_criteria",
+        not acceptance_problems,
+        "blok acceptance cocok dengan konfigurasi dan metrik test"
+        if not acceptance_problems
+        else "; ".join(acceptance_problems),
     )
 
     # 6. Model terpilih konsisten antara training, evaluasi, dan manifest.

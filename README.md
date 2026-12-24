@@ -34,6 +34,8 @@ Evaluasi akhir model terpilih pada test terkunci (`n = 866`, 446 phishing / 420 
 | Average precision (mAP) phishing | 0,9910 (RF) / 0,9935 (SVM) |
 | McNemar post-hoc RF vs SVM (phishing) | b=4, c=7, p=0,5465 |
 
+Kriteria penerimaan default (`min_accuracy = 0.90`, `min_f1_phishing = 0.95`) **terpenuhi (LULUS)**: accuracy 95,73% vs 90% (selisih +5,73 poin) dan F1 phishing 95,84% vs 95% (selisih +0,84 poin). Detailnya ada di blok `acceptance` pada `artifacts/evaluate_metrics.json`.
+
 Fitur paling berpengaruh pada Random Forest: `HTTPS` (0,3238), `AnchorURL` (0,2430), `SubDomains` (0,0560); jumlah importance 10 fitur teratas adalah 0,8590.
 
 ![Confusion matrix Random Forest](output/confusion_matrix_best.png)
@@ -98,7 +100,7 @@ Fitur paling berpengaruh pada Random Forest: `HTTPS` (0,3238), `AnchorURL` (0,24
 uv run python -m phishing run
 ```
 
-Perintah ini menjalankan lima tahap berurutan (`preprocess` → `split` → `train` → `evaluate` → `predict`), menulis artefak ke `artifacts/`, menulis plot ke `output/`, memperbarui `artifacts/manifest.json`, lalu menjalankan self-check 13 invariant eksekusi penuh. Jika berhasil, exit code 0 dan baris terakhir output menyatakan run end-to-end selesai dengan self-check lulus.
+Perintah ini menjalankan lima tahap berurutan (`preprocess` → `split` → `train` → `evaluate` → `predict`), menulis artefak ke `artifacts/`, menulis plot ke `output/`, memperbarui `artifacts/manifest.json`, lalu menjalankan self-check 14 invariant eksekusi penuh. Jika berhasil, exit code 0 dan baris terakhir output menyatakan run end-to-end selesai dengan self-check lulus.
 
 Tahap juga bisa dijalankan terpisah:
 
@@ -138,10 +140,10 @@ Semua tahap dipanggil oleh `phishing.run.run_all(config)` dan bisa juga dijalank
 1. **Preprocessing** (`phishing.preprocess.run_preprocess`) — memvalidasi skema data mentah (kolom wajib, 30 fitur numerik `{-1, 0, 1}`, target `class` `{-1, 1}`, tanpa missing value), membuang kolom `Index`, lalu melakukan dedupe per pola fitur dengan suara terbanyak dan membuang pola seri. Data mentah tidak diubah. Keluaran: `artifacts/preprocessed.csv`, `artifacts/preprocess_summary.json`.
 2. **Split** (`phishing.split.run_split`) — membagi data bersih secara terstratifikasi dan deterministik 70% train / 15% validation / 15% test dengan seed dari konfigurasi, tanpa pola fitur yang berbagi antar-himpunan. Test dikunci sampai evaluasi akhir. Keluaran: `artifacts/train.csv`, `artifacts/validation.csv`, `artifacts/test.csv`, `artifacts/split_summary.json`.
 3. **Training** (`phishing.train.run_train`) — menyiapkan kandidat Dummy (`most_frequent`), Random Forest, dan SVM RBF (`StandardScaler` di dalam pipeline); melakukan `GridSearchCV` 5-fold terstratifikasi di train; memilih model berdasarkan F1 kelas phishing di validation (accuracy sebagai tie-break); me-refit konfigurasi terbaik di train+validation. Test tidak dibaca. Keluaran: `artifacts/model_rf.pkl`, `artifacts/model_svm.pkl`, `artifacts/model_selected.pkl`, `artifacts/best_params.json`, `artifacts/train_summary.json`.
-4. **Evaluasi** (`phishing.evaluate.run_evaluate`) — mengevaluasi model terpilih sekali pada test terkunci: accuracy, precision, recall, F1 per kelas, macro, classification report, confusion matrix, dan Wilson 95% CI; 5-fold CV di train, ROC-AUC, average precision (mAP) kelas phishing untuk model terpilih dan kandidat RF/SVM (dari skor phishing yang sama dengan ROC-AUC), McNemar post-hoc RF vs SVM, serta feature importance Random Forest. Keluaran: `artifacts/evaluate_metrics.json` dan `output/confusion_matrix_best.png`, `output/model_comparison.png`, `output/feature_importance.png`.
+4. **Evaluasi** (`phishing.evaluate.run_evaluate`) — mengevaluasi model terpilih sekali pada test terkunci: accuracy, precision, recall, F1 per kelas, macro, classification report, confusion matrix, dan Wilson 95% CI; 5-fold CV di train, ROC-AUC, average precision (mAP) kelas phishing untuk model terpilih dan kandidat RF/SVM (dari skor phishing yang sama dengan ROC-AUC), McNemar post-hoc RF vs SVM, feature importance Random Forest, serta penilaian kriteria penerimaan (`acceptance`) dari konfigurasi. Keluaran: `artifacts/evaluate_metrics.json` dan `output/confusion_matrix_best.png`, `output/model_comparison.png`, `output/feature_importance.png`.
 5. **Prediksi** (`phishing.predict.run_predict`) — membaca minimal 3 profil dari `samples/profiles.csv` (input lebih pendek ditolak), memakai `model_selected.pkl`, lalu menulis `artifacts/predictions.csv` (kolom `profile`, `true_class`, `predicted_code`, `predicted_label`, `correct`, dan `phishing_score`) dan `artifacts/predict_summary.json` (skor phishing per profil).
 
-Orkestrasi `run` menyiapkan `artifacts/manifest.json` baru lewat `start_manifest`, menambahkan entri tiap tahap lewat `record_stage`, dan menutup dengan `run_self_check` (13 cek: identitas manifest, urutan lima tahap, artefak + sidik jari, test terkunci saat training, kelengkapan metrik, konsistensi model terpilih, konsistensi metrik manifest, validitas prediksi termasuk kolom `phishing_score` 0..1 dan kecocokannya dengan ringkasan, serta provenance data). Bila satu tahap gagal, tahap lanjutan tidak dijalankan, manifest run sukses sebelumnya dipulihkan, dan CLI mengembalikan exit code non-nol.
+Orkestrasi `run` menyiapkan `artifacts/manifest.json` baru lewat `start_manifest`, menambahkan entri tiap tahap lewat `record_stage`, dan menutup dengan `run_self_check` (14 cek: identitas manifest, urutan lima tahap, artefak + sidik jari, test terkunci saat training, kelengkapan metrik, keberadaan dan konsistensi blok `acceptance` terhadap konfigurasi dan metrik test, konsistensi model terpilih, konsistensi metrik manifest, validitas prediksi termasuk kolom `phishing_score` 0..1 dan kecocokannya dengan ringkasan, serta provenance data). Bila satu tahap gagal, tahap lanjutan tidak dijalankan, manifest run sukses sebelumnya dipulihkan, dan CLI mengembalikan exit code non-nol.
 
 Setiap tahap menulis artefak secara atomik dan mencatat manifest run di `artifacts/manifest.json`: versi manifest, versi paket, versi Python, seed, path dan hash konfigurasi, isi konfigurasi, serta daftar tahap dengan waktu selesai dan daftar artefak (path, SHA-256, ukuran).
 
@@ -155,8 +157,15 @@ Setiap tahap menulis artefak secara atomik dan mencatat manifest run di `artifac
 - `[tuning]`: `cv_folds = 5`
 - `[tuning.random_forest]`: `n_estimators = [100, 200]`, `max_depth = [10, 20, 30]`, `min_samples_leaf = [1, 2]`
 - `[tuning.svm]`: `C = [0.1, 1.0, 10.0]`, `gamma = ["scale", 0.01]`
+- `[acceptance]` (opsional): `min_accuracy = 0.90`, `min_f1_phishing = 0.95`
 
 Path relatif di konfigurasi diresolusikan terhadap direktori kerja; jalankan CLI dari akar repositori. Parameter terbaik hasil run: Random Forest `classifier__n_estimators=100`, `classifier__max_depth=20`, `classifier__min_samples_leaf=1`; SVM `classifier__C=10.0`, `classifier__gamma="scale"`.
+
+### Kriteria Penerimaan Evaluasi
+
+Tahap evaluasi menilai hasil test terhadap dua kriteria penerimaan: accuracy minimal `min_accuracy` (default `0.90`) dan F1 kelas phishing minimal `min_f1_phishing` (default `0.95`). Tabel `[acceptance]` di `configs/train.toml` bersifat opsional; jika tidak ada atau hanya memuat salah satu kunci, kunci yang tidak disebut memakai default. Nilai harus berupa angka dalam rentang 0..1 (inklusif); nilai di luar rentang, bukan angka, atau boolean ditolak dengan pesan `ConfigError` yang menyebut kunci `acceptance.<nama>` dan rentang 0..1 yang diizinkan.
+
+Hasilnya ditulis ke blok `acceptance` pada `artifacts/evaluate_metrics.json`: setiap kriteria (`criteria.accuracy`, `criteria.f1_phishing`) memuat `target`, `achieved` (capaian metrik test), `difference` dengan definisi **`achieved - target`** (positif berarti di atas ambang/lulus, negatif berarti di bawah ambang/tidak lulus), dan `pass`; blok juga memuat `passed` (status keseluruhan), `failed_criteria`, `config` (ambang yang dipakai), `difference_definition`, dan `policy`. Ringkasan CLI menampilkan status `LULUS`/`TIDAK LULUS` beserta target, capaian, dan selisih tiap kriteria. **Kriteria yang belum terpenuhi hanya membuat `passed` bernilai `false` dan tidak menggagalkan tahap evaluasi maupun run; exit code tetap 0.** Self-check memverifikasi bahwa blok `acceptance` ada dan konsisten dengan ambang konfigurasi serta metrik test (target, capaian, selisih, status per kriteria, `failed_criteria`, dan `passed`). Untuk mengubah ambang, ubah nilai di `configs/train.toml` atau tambahkan tabel `[acceptance]` pada berkas config lain yang dipakai.
 
 ## Artefak dan Output
 
@@ -172,7 +181,7 @@ Path relatif di konfigurasi diresolusikan terhadap direktori kerja; jalankan CLI
 | `artifacts/model_selected.pkl` | model terpilih untuk evaluasi dan prediksi |
 | `artifacts/best_params.json` | parameter terbaik tiap kandidat dan model terpilih |
 | `artifacts/train_summary.json` | ringkasan tuning, pemilihan, `test_read=false` |
-| `artifacts/evaluate_metrics.json` | metrik test, classification report, confusion matrix, CV, ROC-AUC, average precision, McNemar, feature importance |
+| `artifacts/evaluate_metrics.json` | metrik test, classification report, confusion matrix, CV, ROC-AUC, average precision, McNemar, feature importance, blok `acceptance` (kriteria penerimaan) |
 | `artifacts/predictions.csv` | hasil prediksi profil sampel, termasuk `phishing_score` 0..1 per profil |
 | `artifacts/predict_summary.json` | ringkasan input, model, skor phishing per profil, dan ketepatan prediksi |
 | `artifacts/manifest.json` | manifest run: konfigurasi, seed, versi, sidik jari artefak |

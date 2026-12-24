@@ -19,6 +19,8 @@ from typing import Any
 
 DEFAULT_CONFIG_PATH = "configs/train.toml"
 _SPLIT_TOLERANCE = 1e-9
+DEFAULT_MIN_ACCURACY = 0.90
+DEFAULT_MIN_F1_PHISHING = 0.95
 
 
 class ConfigError(ValueError):
@@ -54,6 +56,14 @@ class TuningConfig:
 
 
 @dataclass(frozen=True)
+class AcceptanceConfig:
+    """Ambang kriteria penerimaan evaluasi (keduanya 0..1; makin tinggi makin ketat)."""
+
+    min_accuracy: float
+    min_f1_phishing: float
+
+
+@dataclass(frozen=True)
 class Config:
     """Konfigurasi workflow yang sudah divalidasi.
 
@@ -67,6 +77,7 @@ class Config:
     paths: PathsConfig
     split: SplitConfig
     tuning: TuningConfig
+    acceptance: AcceptanceConfig
 
 
 def _is_int(value: Any) -> bool:
@@ -168,6 +179,31 @@ def _parse_config(raw: dict[str, Any], source_path: Path) -> Config:
         if value is not None:
             svm_grid[name] = value
 
+    acceptance_table = raw.get("acceptance", {})
+    if not isinstance(acceptance_table, dict):
+        errors.append("'[acceptance]' harus berupa tabel")
+        acceptance_table = {}
+    acceptance_values: dict[str, float] = {}
+    for name, default in (
+        ("min_accuracy", DEFAULT_MIN_ACCURACY),
+        ("min_f1_phishing", DEFAULT_MIN_F1_PHISHING),
+    ):
+        if name not in acceptance_table:
+            acceptance_values[name] = default
+            continue
+        value = acceptance_table[name]
+        if not _is_number(value):
+            errors.append(f"'acceptance.{name}' harus berupa angka 0..1")
+            continue
+        number = float(value)
+        if not 0.0 <= number <= 1.0:
+            errors.append(
+                f"'acceptance.{name}' harus berada di rentang 0..1, "
+                f"bukan {number:g}"
+            )
+            continue
+        acceptance_values[name] = number
+
     if errors:
         detail = "\n".join(f"  - {error}" for error in errors)
         raise ConfigError(
@@ -193,6 +229,10 @@ def _parse_config(raw: dict[str, Any], source_path: Path) -> Config:
             cv_folds=int(cv_folds),
             random_forest=rf_grid,
             svm=svm_grid,
+        ),
+        acceptance=AcceptanceConfig(
+            min_accuracy=acceptance_values["min_accuracy"],
+            min_f1_phishing=acceptance_values["min_f1_phishing"],
         ),
     )
 

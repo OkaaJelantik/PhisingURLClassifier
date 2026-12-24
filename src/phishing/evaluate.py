@@ -31,6 +31,11 @@ Aturan (ADR 0005):
 * Plot PNG ditulis ke ``paths.output_dir``: ``confusion_matrix_best.png``,
   ``model_comparison.png``, dan ``feature_importance.png`` memakai backend
   non-interaktif ``Agg``.
+* Blok ``acceptance`` menilai metrik test terhadap ambang
+  ``[acceptance]`` (default ``min_accuracy=0.90``, ``min_f1_phishing=0.95``):
+  setiap kriteria memuat target, capaian, selisih ``achieved - target``, dan
+  status lulus; blok juga memuat status keseluruhan. Kriteria yang belum
+  terpenuhi tidak menggagalkan tahap evaluasi.
 
 Artefak yang ditulis: ``artifacts/evaluate_metrics.json`` (metrik lengkap),
 tiga PNG di direktori output, dan entri tahap ``evaluate`` di
@@ -95,6 +100,10 @@ SCORE_DEFINITION = (
     "phishing score (0..1): predict_proba kelas -1, atau sigmoid dari "
     "decision_function yang diorientasikan ke kelas -1 (negasi bila kelas "
     "positif sklearn adalah 1); semakin tinggi semakin phishing"
+)
+ACCEPTANCE_DIFFERENCE_DEFINITION = (
+    "achieved - target: positif berarti capaian di atas ambang (lulus), "
+    "negatif berarti capaian di bawah ambang (tidak lulus)"
 )
 
 
@@ -487,6 +496,48 @@ def _score_metric_blocks(
     return {"roc_auc": roc_auc, "average_precision": average_precision}
 
 
+def acceptance_block(
+    test_metrics: dict[str, Any], config: Config
+) -> dict[str, Any]:
+    """Nilai metrik test terhadap kriteria penerimaan dari konfigurasi.
+
+    ``difference = achieved - target`` untuk setiap kriteria; nilai positif
+    berarti memenuhi ambang. Kegagalan kriteria hanya dicatat di blok ini dan
+    tidak melempar error, sehingga tahap evaluasi tetap selesai.
+    """
+    thresholds = {
+        "accuracy": float(config.acceptance.min_accuracy),
+        "f1_phishing": float(config.acceptance.min_f1_phishing),
+    }
+    config_thresholds = {
+        "min_accuracy": thresholds["accuracy"],
+        "min_f1_phishing": thresholds["f1_phishing"],
+    }
+    achieved = {
+        "accuracy": float(test_metrics["accuracy"]),
+        "f1_phishing": float(test_metrics["f1"][str(PHISHING_CLASS)]),
+    }
+    criteria: dict[str, dict[str, Any]] = {}
+    for name, target in thresholds.items():
+        value = achieved[name]
+        difference = value - target
+        criteria[name] = {
+            "target": target,
+            "achieved": value,
+            "difference": difference,
+            "pass": bool(value >= target),
+        }
+    failed = [name for name, item in criteria.items() if not item["pass"]]
+    return {
+        "criteria": criteria,
+        "passed": not failed,
+        "failed_criteria": failed,
+        "config": config_thresholds,
+        "difference_definition": ACCEPTANCE_DIFFERENCE_DEFINITION,
+        "policy": "kegagalan kriteria tidak menggagalkan tahap evaluasi",
+    }
+
+
 def _save_figure(fig: Any, path: Path) -> None:
     """Simpan figur PNG lalu selalu tutup figur."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -698,6 +749,7 @@ def run_evaluate(config: Config) -> EvaluateResult:
 
     mcnemar = mcnemar_phishing(y_test, rf_pred, svm_pred)
     importance = feature_importance(rf_model)
+    acceptance = acceptance_block(test_metrics, config)
 
     metrics: dict[str, Any] = {
         "stage": "evaluate",
@@ -715,6 +767,7 @@ def run_evaluate(config: Config) -> EvaluateResult:
         "average_precision": average_precision,
         "mcnemar": mcnemar,
         "feature_importance": importance,
+        "acceptance": acceptance,
         "test_read": True,
     }
     metrics = _to_jsonable(metrics)
@@ -761,6 +814,8 @@ def run_evaluate(config: Config) -> EvaluateResult:
             "test_f1_phishing": test_metrics["f1"]["-1"],
             "roc_auc_phishing": roc_auc["selected"],
             "average_precision_phishing": average_precision["selected"],
+            "acceptance_passed": acceptance["passed"],
+            "acceptance_failed_criteria": acceptance["failed_criteria"],
             "plots": {
                 name: str(path) for name, path in plot_paths.items()
             },

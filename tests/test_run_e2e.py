@@ -108,6 +108,7 @@ def test_run_e2e_from_fresh_state_forms_all_artifacts_and_manifest(
     stdout = completed.stdout.lower()
     assert "run end-to-end selesai" in stdout
     assert "self-check lulus" in stdout
+    assert "acceptance" in stdout
     assert "tahap 1/5" in stdout and "tahap 5/5" in stdout
 
     manifest_path = artifacts_dir / "manifest.json"
@@ -148,11 +149,20 @@ def test_run_e2e_from_fresh_state_forms_all_artifacts_and_manifest(
         "average_precision",
         "mcnemar",
         "feature_importance",
+        "acceptance",
     ):
         assert key in metrics
     assert manifest["stages"]["evaluate"][
         "average_precision_phishing"
     ] == pytest.approx(metrics["average_precision"]["selected"])
+    acceptance = metrics["acceptance"]
+    assert acceptance["config"] == {
+        "min_accuracy": 0.90,
+        "min_f1_phishing": 0.95,
+    }
+    assert acceptance["passed"] is all(
+        item["pass"] for item in acceptance["criteria"].values()
+    )
 
     train_summary = read_json_artifact(artifacts_dir / "train_summary.json")
     assert train_summary["test_read"] is False
@@ -376,3 +386,76 @@ def test_self_check_detects_missing_stage_and_missing_prediction(
     with pytest.raises(SelfCheckError) as excinfo:
         run_self_check(config)
     assert "predict" in str(excinfo.value)
+
+
+def test_self_check_detects_missing_or_inconsistent_acceptance(
+    tmp_path: Path,
+) -> None:
+    config_path, artifacts_dir = _prepare(tmp_path)
+    completed = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    config = load_config(config_path)
+    metrics_path = artifacts_dir / "evaluate_metrics.json"
+    manifest_path = artifacts_dir / "manifest.json"
+    original_metrics = metrics_path.read_text(encoding="utf-8")
+    original_manifest = manifest_path.read_text(encoding="utf-8")
+
+    def rewrite_metrics(metrics: dict) -> None:
+        metrics_path.write_text(json.dumps(metrics), encoding="utf-8")
+        manifest = json.loads(original_manifest)
+        for artifact in manifest["stages"]["evaluate"]["artifacts"]:
+            if artifact["path"] == "evaluate_metrics.json":
+                artifact["sha256"] = sha256_file(metrics_path)
+                artifact["bytes"] = metrics_path.stat().st_size
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    metrics = json.loads(original_metrics)
+    del metrics["acceptance"]
+    rewrite_metrics(metrics)
+    with pytest.raises(SelfCheckError) as excinfo:
+        run_self_check(config)
+    assert "acceptance" in str(excinfo.value)
+
+    tamperings = [
+        lambda block: block["criteria"]["accuracy"].__setitem__("target", 0.5),
+        lambda block: block["criteria"]["f1_phishing"].__setitem__(
+            "achieved", 0.123
+        ),
+        lambda block: block["criteria"]["accuracy"].__setitem__("pass", False),
+        lambda block: block.__setitem__("passed", not block["passed"]),
+    ]
+    for tamper in tamperings:
+        metrics = json.loads(original_metrics)
+        tamper(metrics["acceptance"])
+        rewrite_metrics(metrics)
+        with pytest.raises(SelfCheckError) as excinfo:
+            run_self_check(config)
+        assert "acceptance" in str(excinfo.value)
+
+
+def test_failing_acceptance_does_not_fail_run_or_self_check(
+    tmp_path: Path,
+) -> None:
+    config_path, artifacts_dir = _prepare(tmp_path)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        .replace("max_depth = [2]", "max_depth = [1]")
+        .replace("gamma = [0.01]", "gamma = [1e-9]")
+        + "\n[acceptance]\nmin_accuracy = 1.0\nmin_f1_phishing = 1.0\n",
+        encoding="utf-8",
+    )
+    completed = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+
+    assert completed.returncode == 0, completed.stderr
+    assert "self-check lulus" in completed.stdout.lower()
+    metrics = read_json_artifact(artifacts_dir / "evaluate_metrics.json")
+    acceptance = metrics["acceptance"]
+    assert acceptance["config"] == {
+        "min_accuracy": 1.0,
+        "min_f1_phishing": 1.0,
+    }
+    assert acceptance["passed"] is False
+    assert acceptance["failed_criteria"]
+    config = load_config(config_path)
+    report = run_self_check(config)
+    assert report["passed"] is True
