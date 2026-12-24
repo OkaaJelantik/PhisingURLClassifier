@@ -11,9 +11,6 @@
 Baca hanya saat butuh; jangan brute force baca seluruh codebase:
 - `.archify/architecture-regresi-codebase-20261221-133000/candidate.json` — graph arsitektur codebase (14 komponen, 25 koneksi, 2 region guardrail, 3 card); `codebase.html` untuk tampilan visual. Folder `.archify/` adalah artefak lokal yang di-ignore; regenerate dengan archify bila belum ada.
 - `context/project.md` — ringkasan tugas, data, pipeline, hasil, guardrail.
-- `context/laporan-docs/` — referensi tugas laporan.
-
-Laporan adalah out of scope sesi development. Jangan kerjakan laporan kecuali user eksplisit minta sesi laporan; untuk itu baca `context/laporan-docs/` dulu.
 
 Aturan graph:
 - Pakai graph sebagai pintu masuk saat menjelajah kode; buka file sumber hanya untuk detail yang tidak ada di graph.
