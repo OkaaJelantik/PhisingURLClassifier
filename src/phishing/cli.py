@@ -213,6 +213,10 @@ def _handle_evaluate(config: Config) -> int:
     print(
         f"  Confusion   : {test_metrics['confusion_matrix']['matrix']}"
     )
+    print(
+        "  Average precision (mAP): "
+        f"{result.metrics['average_precision']['selected']:.4f}"
+    )
     print(f"  Metrik      : {result.metrics_path}")
     for name, path in result.plot_paths.items():
         print(f"  Plot {name:<10}: {path}")
@@ -281,6 +285,10 @@ def _handle_run(config: Config) -> int:
         f"{test_metrics['confusion_matrix']['matrix']}"
     )
     print(f"  ROC-AUC     : {metrics['roc_auc']['selected']:.4f}")
+    print(
+        "  Average precision (mAP): "
+        f"{metrics['average_precision']['selected']:.4f}"
+    )
     print(f"  Metrik      : {result.evaluate.metrics_path}")
     for name, path in result.evaluate.plot_paths.items():
         print(f"  Plot {name:<10}: {path}")

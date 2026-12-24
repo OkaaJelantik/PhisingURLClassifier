@@ -31,6 +31,7 @@ Evaluasi akhir model terpilih pada test terkunci (`n = 866`, 446 phishing / 420 
 | 5-fold CV accuracy di train | 95,77% ± 0,56% |
 | 5-fold CV F1 phishing di train | 95,87% ± 0,53% |
 | ROC-AUC phishing | 0,9930 (RF) / 0,9931 (SVM) |
+| Average precision (mAP) phishing | 0,9910 (RF) / 0,9935 (SVM) |
 | McNemar post-hoc RF vs SVM (phishing) | b=4, c=7, p=0,5465 |
 
 Fitur paling berpengaruh pada Random Forest: `HTTPS` (0,3238), `AnchorURL` (0,2430), `SubDomains` (0,0560); jumlah importance 10 fitur teratas adalah 0,8590.
@@ -137,7 +138,7 @@ Semua tahap dipanggil oleh `phishing.run.run_all(config)` dan bisa juga dijalank
 1. **Preprocessing** (`phishing.preprocess.run_preprocess`) — memvalidasi skema data mentah (kolom wajib, 30 fitur numerik `{-1, 0, 1}`, target `class` `{-1, 1}`, tanpa missing value), membuang kolom `Index`, lalu melakukan dedupe per pola fitur dengan suara terbanyak dan membuang pola seri. Data mentah tidak diubah. Keluaran: `artifacts/preprocessed.csv`, `artifacts/preprocess_summary.json`.
 2. **Split** (`phishing.split.run_split`) — membagi data bersih secara terstratifikasi dan deterministik 70% train / 15% validation / 15% test dengan seed dari konfigurasi, tanpa pola fitur yang berbagi antar-himpunan. Test dikunci sampai evaluasi akhir. Keluaran: `artifacts/train.csv`, `artifacts/validation.csv`, `artifacts/test.csv`, `artifacts/split_summary.json`.
 3. **Training** (`phishing.train.run_train`) — menyiapkan kandidat Dummy (`most_frequent`), Random Forest, dan SVM RBF (`StandardScaler` di dalam pipeline); melakukan `GridSearchCV` 5-fold terstratifikasi di train; memilih model berdasarkan F1 kelas phishing di validation (accuracy sebagai tie-break); me-refit konfigurasi terbaik di train+validation. Test tidak dibaca. Keluaran: `artifacts/model_rf.pkl`, `artifacts/model_svm.pkl`, `artifacts/model_selected.pkl`, `artifacts/best_params.json`, `artifacts/train_summary.json`.
-4. **Evaluasi** (`phishing.evaluate.run_evaluate`) — mengevaluasi model terpilih sekali pada test terkunci: accuracy, precision, recall, F1 per kelas, macro, classification report, confusion matrix, dan Wilson 95% CI; 5-fold CV di train, ROC-AUC, McNemar post-hoc RF vs SVM, serta feature importance Random Forest. Keluaran: `artifacts/evaluate_metrics.json` dan `output/confusion_matrix_best.png`, `output/model_comparison.png`, `output/feature_importance.png`.
+4. **Evaluasi** (`phishing.evaluate.run_evaluate`) — mengevaluasi model terpilih sekali pada test terkunci: accuracy, precision, recall, F1 per kelas, macro, classification report, confusion matrix, dan Wilson 95% CI; 5-fold CV di train, ROC-AUC, average precision (mAP) kelas phishing untuk model terpilih dan kandidat RF/SVM (dari skor phishing yang sama dengan ROC-AUC), McNemar post-hoc RF vs SVM, serta feature importance Random Forest. Keluaran: `artifacts/evaluate_metrics.json` dan `output/confusion_matrix_best.png`, `output/model_comparison.png`, `output/feature_importance.png`.
 5. **Prediksi** (`phishing.predict.run_predict`) — membaca minimal 3 profil dari `samples/profiles.csv` (input lebih pendek ditolak), memakai `model_selected.pkl`, lalu menulis `artifacts/predictions.csv` (kolom `profile`, `true_class`, `predicted_code`, `predicted_label`, `correct`) dan `artifacts/predict_summary.json`.
 
 Orkestrasi `run` menyiapkan `artifacts/manifest.json` baru lewat `start_manifest`, menambahkan entri tiap tahap lewat `record_stage`, dan menutup dengan `run_self_check` (13 cek: identitas manifest, urutan lima tahap, artefak + sidik jari, test terkunci saat training, kelengkapan metrik, konsistensi model terpilih, konsistensi metrik manifest, validitas prediksi, dan provenance data). Bila satu tahap gagal, tahap lanjutan tidak dijalankan, manifest run sukses sebelumnya dipulihkan, dan CLI mengembalikan exit code non-nol.
@@ -171,7 +172,7 @@ Path relatif di konfigurasi diresolusikan terhadap direktori kerja; jalankan CLI
 | `artifacts/model_selected.pkl` | model terpilih untuk evaluasi dan prediksi |
 | `artifacts/best_params.json` | parameter terbaik tiap kandidat dan model terpilih |
 | `artifacts/train_summary.json` | ringkasan tuning, pemilihan, `test_read=false` |
-| `artifacts/evaluate_metrics.json` | metrik test, classification report, confusion matrix, CV, ROC-AUC, McNemar, feature importance |
+| `artifacts/evaluate_metrics.json` | metrik test, classification report, confusion matrix, CV, ROC-AUC, average precision, McNemar, feature importance |
 | `artifacts/predictions.csv` | hasil prediksi profil sampel |
 | `artifacts/predict_summary.json` | ringkasan input, model, dan ketepatan prediksi |
 | `artifacts/manifest.json` | manifest run: konfigurasi, seed, versi, sidik jari artefak |
@@ -207,6 +208,8 @@ Model terpilih memprediksi benar 2 dari 3 profil; `phishunt` adalah kasus border
 
 - Dataset mengandung duplikasi pola dan label yang bertentangan (64 pola konflik label); setelah dedupe per pola fitur dan split tanpa berbagi pola, accuracy test 95,73% adalah angka generalisasi yang wajar, bukan hafalan pola.
 - Diagnostik *seen/unseen* sengaja dihapus: setelah dedupe, setiap pola test otomatis belum pernah terlihat di train, sehingga diagnostik tersebut tidak bermakna (ADR 0005).
+- **Average precision (mAP)** merangkum kurva precision–recall kelas phishing: nilainya tinggi bila prediksi berperingkat skor phishing menempatkan baris phishing di atas baris legitimate tanpa banyak false positive. Evaluasi menghitungnya untuk model terpilih, Random Forest, dan SVM dari skor phishing yang sama dengan ROC-AUC (probabilitas kelas `-1` atau negasi `decision_function`), dan menyimpannya di blok `average_precision` pada `artifacts/evaluate_metrics.json`. Metrik ini melengkapi accuracy dan ROC-AUC karena tetap informatif saat kelas tidak seimbang.
+- **Prediksi langsung dari URL (real-time) tetap di luar cakupan proyek.** Tahap prediksi hanya menerima profil dengan 30 fitur yang sudah tersedia di CSV (`samples/profiles.csv`), bukan mengambil fitur dengan scraping atau mengunjungi URL secara langsung.
 - Ruang lingkup sengaja dibatasi: tanpa deep learning (TensorFlow/PyTorch) dan tanpa web/GUI (Streamlit/Flask). Dependensi dasar ada di `pyproject.toml`, termasuk `jupyterlab`, `ipykernel`, dan `nbconvert` untuk notebook demo; `pytest` hanya dev dependency.
 - `src/pipeline.py` lama sudah dipensiunkan dan dihapus; satu-satunya jalur eksekusi adalah paket `src/phishing/` yang dipakai CLI, notebook, dan tes (ADR 0009).
 - `output/laporan.md` adalah laporan tugas; sesi pengembangan tidak mengubah laporan kecuali diminta secara eksplisit.

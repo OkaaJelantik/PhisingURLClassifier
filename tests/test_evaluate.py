@@ -21,6 +21,7 @@ import pandas as pd
 import pytest
 from sklearn.metrics import (
     accuracy_score,
+    average_precision_score,
     confusion_matrix,
     f1_score,
     precision_score,
@@ -330,6 +331,64 @@ def test_run_evaluate_writes_complete_metrics_artifacts_and_manifest(
         assert sha256_file(plot_path) in fingerprints
 
 
+def test_evaluate_reports_average_precision_for_selected_and_candidates(
+    tmp_path: Path,
+) -> None:
+    config, artifacts_dir, _raw_path = _build_fixture(tmp_path)
+    result = evaluate.run_evaluate(config)
+
+    test_frame = pd.read_csv(artifacts_dir / "test.csv")
+    x_test = test_frame[list(FEATURE_COLUMNS)]
+    y_test = test_frame[TARGET_COLUMN]
+    y_binary = (y_test == -1).astype(int)
+
+    rf = train.load_rf_model(artifacts_dir)
+    svm = train.load_svm_model(artifacts_dir)
+    rf_scores = rf.predict_proba(x_test)[:, list(rf.classes_).index(-1)]
+    svm_scores = -svm.decision_function(x_test)
+
+    ap = result.metrics["average_precision"]
+    assert ap["positive_class"] == -1
+    assert "predict_proba" in ap["score_definition"]
+    assert ap["random_forest"] == pytest.approx(
+        average_precision_score(y_binary, rf_scores)
+    )
+    assert ap["svm"] == pytest.approx(
+        average_precision_score(y_binary, svm_scores)
+    )
+    assert ap["selected"] == pytest.approx(ap["random_forest"])
+    for key in ("selected", "random_forest", "svm"):
+        assert 0.0 <= ap[key] <= 1.0
+
+    manifest = read_json_artifact(artifacts_dir / "manifest.json")
+    stage = manifest["stages"]["evaluate"]
+    assert stage["average_precision_phishing"] == pytest.approx(ap["selected"])
+
+
+def test_evaluate_average_precision_selected_follows_svm_when_selected_is_svm(
+    tmp_path: Path,
+) -> None:
+    config, artifacts_dir, _raw_path = _build_fixture(
+        tmp_path, selected="svm"
+    )
+    result = evaluate.run_evaluate(config)
+
+    test_frame = pd.read_csv(artifacts_dir / "test.csv")
+    x_test = test_frame[list(FEATURE_COLUMNS)]
+    y_test = test_frame[TARGET_COLUMN]
+    y_binary = (y_test == -1).astype(int)
+
+    svm = train.load_svm_model(artifacts_dir)
+    svm_scores = -svm.decision_function(x_test)
+
+    ap = result.metrics["average_precision"]
+    assert result.metrics["selected_model"] == "svm"
+    assert ap["selected"] == pytest.approx(ap["svm"])
+    assert ap["svm"] == pytest.approx(
+        average_precision_score(y_binary, svm_scores)
+    )
+
+
 def test_evaluate_reads_test_once_and_predicts_selected_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -491,6 +550,7 @@ def test_cli_evaluate_subcommand(tmp_path: Path) -> None:
     assert "recall" in stdout
     assert "f1-score" in stdout
     assert "confusion" in stdout
+    assert "average precision" in stdout
     assert (artifacts_dir / "evaluate_metrics.json").is_file()
     for filename in (
         evaluate.PLOT_CONFUSION_MATRIX,

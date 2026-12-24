@@ -24,7 +24,9 @@ Invariant yang diperiksa self-check:
 * training tidak membaca test (``test_read=false``, ``test_locked=true``);
 * evaluasi membaca test (``test_read=true``) dan metriknya memuat kunci wajib
   (accuracy, precision, recall, F1, classification report, confusion matrix,
-  CV, ROC-AUC, McNemar, feature importance);
+  CV, ROC-AUC, average precision, McNemar, feature importance); blok average
+  precision harus memuat model terpilih, Random Forest, dan SVM dengan nilai
+  di rentang 0..1 serta definisi skor yang sama dengan ROC-AUC;
 * model terpilih konsisten antara ringkasan training, metrik evaluasi, dan
   manifest;
 * artefak prediksi memuat minimal tiga profil dengan kode ``{-1, 1}``;
@@ -47,6 +49,7 @@ from .artifacts import read_csv_artifact, read_json_artifact, sha256_file
 from .config import Config
 from .evaluate import (
     METRICS_FILENAME as EVALUATE_METRICS_FILENAME,
+    PHISHING_CLASS,
     PLOT_CONFUSION_MATRIX,
     PLOT_FEATURE_IMPORTANCE,
     PLOT_MODEL_COMPARISON,
@@ -139,6 +142,7 @@ METRICS_REQUIRED_KEYS: tuple[str, ...] = (
     "test",
     "cv",
     "roc_auc",
+    "average_precision",
     "mcnemar",
     "feature_importance",
     "test_read",
@@ -384,6 +388,32 @@ def run_self_check(config: Config) -> dict[str, Any]:
         for key in ("cv", "roc_auc", "mcnemar", "feature_importance"):
             if not isinstance(metrics.get(key), dict):
                 metrics_problems.append(f"blok '{key}' tidak ada")
+        average_precision = metrics.get("average_precision")
+        roc_auc_block = metrics.get("roc_auc")
+        if not isinstance(average_precision, dict):
+            metrics_problems.append("blok 'average_precision' tidak ada")
+        else:
+            if (
+                isinstance(roc_auc_block, dict)
+                and average_precision.get("score_definition")
+                != roc_auc_block.get("score_definition")
+            ):
+                metrics_problems.append(
+                    "score_definition average_precision != roc_auc"
+                )
+            if average_precision.get("positive_class") != PHISHING_CLASS:
+                metrics_problems.append(
+                    "average_precision.positive_class="
+                    f"{average_precision.get('positive_class')!r}"
+                )
+            for name in ("selected", "random_forest", "svm"):
+                value = average_precision.get(name)
+                if not isinstance(value, (int, float)) or not (
+                    0.0 <= float(value) <= 1.0
+                ):
+                    metrics_problems.append(
+                        f"average_precision.{name}={value!r} tidak valid"
+                    )
     evaluate_stage = stages.get("evaluate", {})
     if evaluate_stage.get("test_read") is not True:
         metrics_problems.append(
@@ -445,13 +475,26 @@ def run_self_check(config: Config) -> dict[str, Any]:
             metric_consistency_problems.append(
                 f"test_f1_phishing manifest={manifest_f1!r} != {f1_phishing!r}"
             )
+        ap_block = metrics.get("average_precision")
+        ap_selected = (
+            ap_block.get("selected") if isinstance(ap_block, dict) else None
+        )
+        manifest_ap = evaluate_stage.get("average_precision_phishing")
+        if manifest_ap is None or ap_selected is None or abs(
+            float(manifest_ap) - float(ap_selected)
+        ) > 1e-12:
+            metric_consistency_problems.append(
+                "average_precision_phishing manifest="
+                f"{manifest_ap!r} != {ap_selected!r}"
+            )
     else:
         metric_consistency_problems.append("blok test tidak tersedia")
     _check(
         checks,
         "manifest_metrics_consistent",
         not metric_consistency_problems,
-        "test_accuracy dan test_f1_phishing manifest cocok dengan metrik"
+        "test_accuracy, test_f1_phishing, dan average_precision_phishing "
+        "manifest cocok dengan metrik"
         if not metric_consistency_problems
         else "; ".join(metric_consistency_problems),
     )

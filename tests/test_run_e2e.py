@@ -7,6 +7,7 @@ grid tuning minimal dan ``cv_folds=2``.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -141,8 +142,17 @@ def test_run_e2e_from_fresh_state_forms_all_artifacts_and_manifest(
         assert key in metrics["test"]
     assert set(metrics["test"]["f1"]) >= {"-1", "1"}
     assert metrics["test"]["confusion_matrix"]["labels"] == [-1, 1]
-    for key in ("cv", "roc_auc", "mcnemar", "feature_importance"):
+    for key in (
+        "cv",
+        "roc_auc",
+        "average_precision",
+        "mcnemar",
+        "feature_importance",
+    ):
         assert key in metrics
+    assert manifest["stages"]["evaluate"][
+        "average_precision_phishing"
+    ] == pytest.approx(metrics["average_precision"]["selected"])
 
     train_summary = read_json_artifact(artifacts_dir / "train_summary.json")
     assert train_summary["test_read"] is False
@@ -272,6 +282,42 @@ def test_self_check_detects_tampered_artifact(tmp_path: Path) -> None:
     with pytest.raises(SelfCheckError) as excinfo:
         run_self_check(config)
     assert "sha256" in str(excinfo.value)
+
+
+def test_self_check_detects_missing_or_inconsistent_average_precision(
+    tmp_path: Path,
+) -> None:
+    config_path, artifacts_dir = _prepare(tmp_path)
+    completed = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    config = load_config(config_path)
+    metrics_path = artifacts_dir / "evaluate_metrics.json"
+    manifest_path = artifacts_dir / "manifest.json"
+    original_metrics = metrics_path.read_text(encoding="utf-8")
+    original_manifest = manifest_path.read_text(encoding="utf-8")
+
+    def rewrite_metrics(metrics: dict) -> None:
+        metrics_path.write_text(json.dumps(metrics), encoding="utf-8")
+        manifest = json.loads(original_manifest)
+        for artifact in manifest["stages"]["evaluate"]["artifacts"]:
+            if artifact["path"] == "evaluate_metrics.json":
+                artifact["sha256"] = sha256_file(metrics_path)
+                artifact["bytes"] = metrics_path.stat().st_size
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    metrics = json.loads(original_metrics)
+    del metrics["average_precision"]
+    rewrite_metrics(metrics)
+    with pytest.raises(SelfCheckError) as excinfo:
+        run_self_check(config)
+    assert "average_precision" in str(excinfo.value)
+
+    metrics = json.loads(original_metrics)
+    metrics["average_precision"]["selected"] = 0.123
+    rewrite_metrics(metrics)
+    with pytest.raises(SelfCheckError) as excinfo:
+        run_self_check(config)
+    assert "average_precision" in str(excinfo.value)
 
 
 def test_self_check_detects_missing_stage_and_missing_prediction(

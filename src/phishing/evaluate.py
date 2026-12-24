@@ -14,10 +14,12 @@ Aturan (ADR 0005):
 * 5-fold CV terstratifikasi dihitung **hanya di train** (``tuning.cv_folds``,
   ``shuffle=True``, ``random_state=seed``) untuk konfigurasi model terpilih
   serta Random Forest dan SVM.
-* ROC-AUC memakai kelas positif phishing (``-1``): skor phishing adalah
-  probabilitas kelas ``-1`` (``predict_proba``) atau negasi
-  ``decision_function`` bila kelas positif sklearn adalah ``1``. Skor selalu
-  berorientasi "semakin tinggi semakin phishing".
+* ROC-AUC dan average precision (mAP) memakai kelas positif phishing
+  (``-1``): skor phishing adalah probabilitas kelas ``-1`` (``predict_proba``)
+  atau negasi ``decision_function`` bila kelas positif sklearn adalah ``1``.
+  Skor selalu berorientasi "semakin tinggi semakin phishing". Average precision
+  dihitung dari skor yang sama untuk model terpilih, Random Forest, dan SVM
+  (``sklearn.metrics.average_precision_score``).
 * McNemar post-hoc Random Forest vs SVM dijalankan **hanya pada baris test
   berkelas phishing (-1)**: ``b`` = RF benar & SVM salah, ``c`` = RF salah &
   SVM benar; dilaporkan ``both_right``, ``both_wrong``, chi-square dengan
@@ -62,6 +64,7 @@ from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (
     accuracy_score,
+    average_precision_score,
     classification_report,
     confusion_matrix,
     f1_score,
@@ -447,22 +450,32 @@ def feature_importance(rf_model: Any) -> dict[str, Any]:
     }
 
 
-def _roc_auc_block(
+def _score_metric_blocks(
     y_test: pd.Series,
     models: dict[str, Any],
     x_test: pd.DataFrame,
-) -> dict[str, Any]:
-    """ROC-AUC dengan kelas positif phishing (``-1``)."""
+) -> dict[str, dict[str, Any]]:
+    """Blok ROC-AUC dan average precision dari skor phishing yang sama.
+
+    Kedua blok memakai definisi skor dan kelas positif phishing (``-1``) yang
+    sama sehingga nilainya konsisten dan mudah ditambah metrik berbasis skor
+    lain di masa depan.
+    """
     y_binary = (np.asarray(y_test) == PHISHING_CLASS).astype(int)
-    block: dict[str, Any] = {
+    base: dict[str, Any] = {
         "positive_class": PHISHING_CLASS,
         "positive_label": "phishing (-1)",
         "score_definition": _SCORE_DEFINITION,
     }
+    roc_auc: dict[str, Any] = dict(base)
+    average_precision: dict[str, Any] = dict(base)
     for name, model in models.items():
         scores = phishing_scores(model, x_test)
-        block[name] = float(roc_auc_score(y_binary, scores))
-    return block
+        roc_auc[name] = float(roc_auc_score(y_binary, scores))
+        average_precision[name] = float(
+            average_precision_score(y_binary, scores)
+        )
+    return {"roc_auc": roc_auc, "average_precision": average_precision}
 
 
 def _save_figure(fig: Any, path: Path) -> None:
@@ -639,7 +652,7 @@ def run_evaluate(config: Config) -> EvaluateResult:
     svm_pred = np.asarray(svm_model.predict(x_test))
 
     test_metrics = _test_metrics(y_test, selected_pred)
-    roc_auc = _roc_auc_block(
+    score_blocks = _score_metric_blocks(
         y_test,
         {
             "selected": selected_model,
@@ -648,6 +661,8 @@ def run_evaluate(config: Config) -> EvaluateResult:
         },
         x_test,
     )
+    roc_auc = score_blocks["roc_auc"]
+    average_precision = score_blocks["average_precision"]
 
     # CV hanya di train. Bila model terpilih adalah RF/SVM, konfigurasi yang
     # sama tidak dihitung dua kali.
@@ -688,6 +703,7 @@ def run_evaluate(config: Config) -> EvaluateResult:
         "test": test_metrics,
         "cv": cv_block,
         "roc_auc": roc_auc,
+        "average_precision": average_precision,
         "mcnemar": mcnemar,
         "feature_importance": importance,
         "test_read": True,
@@ -735,6 +751,7 @@ def run_evaluate(config: Config) -> EvaluateResult:
             "test_accuracy": test_metrics["accuracy"],
             "test_f1_phishing": test_metrics["f1"]["-1"],
             "roc_auc_phishing": roc_auc["selected"],
+            "average_precision_phishing": average_precision["selected"],
             "plots": {
                 name: str(path) for name, path in plot_paths.items()
             },
