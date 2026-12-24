@@ -61,6 +61,7 @@ def _build_fixture(
     *,
     selected: str = "random_forest",
     cv_folds: int | None = None,
+    extra_config: str = "",
 ) -> tuple[Config, Path, Path]:
     """Siapkan artefak split + model kecil; kembalikan (config, artifacts, raw)."""
     artifacts_dir = tmp_path / "artifacts"
@@ -107,6 +108,7 @@ def _build_fixture(
         artifacts_dir=artifacts_dir,
         output_dir=tmp_path / "output",
         samples_csv=tmp_path / "samples.csv",
+        extra=extra_config,
     )
     if cv_folds is not None:
         text = config_path.read_text(encoding="utf-8")
@@ -551,6 +553,8 @@ def test_cli_evaluate_subcommand(tmp_path: Path) -> None:
     assert "f1-score" in stdout
     assert "confusion" in stdout
     assert "average precision" in stdout
+    assert "acceptance" in stdout
+    assert "tidak lulus" in stdout or "lulus" in stdout
     assert (artifacts_dir / "evaluate_metrics.json").is_file()
     for filename in (
         evaluate.PLOT_CONFUSION_MATRIX,
@@ -561,3 +565,132 @@ def test_cli_evaluate_subcommand(tmp_path: Path) -> None:
     assert sha256_file(artifacts_dir / "test.csv") == test_hash
     manifest = read_json_artifact(artifacts_dir / "manifest.json")
     assert manifest["stages"]["evaluate"]["test_read"] is True
+
+
+def test_evaluate_writes_acceptance_block_with_defaults(
+    tmp_path: Path,
+) -> None:
+    config, artifacts_dir, _raw_path = _build_fixture(tmp_path)
+    result = evaluate.run_evaluate(config)
+
+    block = result.metrics["acceptance"]
+    assert block["config"] == {
+        "min_accuracy": pytest.approx(0.90),
+        "min_f1_phishing": pytest.approx(0.95),
+    }
+    assert "achieved - target" in block["difference_definition"]
+
+    test_metrics = result.metrics["test"]
+    expected_achieved = {
+        "accuracy": test_metrics["accuracy"],
+        "f1_phishing": test_metrics["f1"]["-1"],
+    }
+    expected_targets = {
+        "accuracy": 0.90,
+        "f1_phishing": 0.95,
+    }
+    assert set(block["criteria"]) == {"accuracy", "f1_phishing"}
+    for name in ("accuracy", "f1_phishing"):
+        criterion = block["criteria"][name]
+        assert criterion["target"] == pytest.approx(expected_targets[name])
+        assert criterion["achieved"] == pytest.approx(expected_achieved[name])
+        assert criterion["difference"] == pytest.approx(
+            expected_achieved[name] - expected_targets[name]
+        )
+        assert criterion["pass"] is (
+            expected_achieved[name] >= expected_targets[name]
+        )
+    assert block["passed"] is all(
+        criterion["pass"] for criterion in block["criteria"].values()
+    )
+    assert block["failed_criteria"] == [
+        name
+        for name, criterion in block["criteria"].items()
+        if not criterion["pass"]
+    ]
+
+    artifact = read_json_artifact(artifacts_dir / "evaluate_metrics.json")
+    assert artifact["acceptance"] == block
+
+
+def test_acceptance_thresholds_change_pass_fail_results(
+    tmp_path: Path,
+) -> None:
+    pass_config, _pass_artifacts, _ = _build_fixture(
+        tmp_path / "low",
+        extra_config="\n[acceptance]\nmin_accuracy = 0.0\nmin_f1_phishing = 0.0\n",
+    )
+    pass_result = evaluate.run_evaluate(pass_config)
+
+    fail_config, _fail_artifacts, _ = _build_fixture(
+        tmp_path / "high",
+        extra_config="\n[acceptance]\nmin_accuracy = 1.0\nmin_f1_phishing = 1.0\n",
+    )
+    fail_result = evaluate.run_evaluate(fail_config)
+
+    assert pass_result.metrics["acceptance"]["config"] == {
+        "min_accuracy": pytest.approx(0.0),
+        "min_f1_phishing": pytest.approx(0.0),
+    }
+    assert fail_result.metrics["acceptance"]["config"] == {
+        "min_accuracy": pytest.approx(1.0),
+        "min_f1_phishing": pytest.approx(1.0),
+    }
+    assert pass_result.metrics["acceptance"]["passed"] is True
+    # Ambang 1.0 membuat kriteria gagal bila metrik di bawah 1.0; jika
+    # metrik sempurna, frasa ini memastikan keduanya konsisten.
+    for name, criterion in fail_result.metrics["acceptance"]["criteria"].items():
+        assert criterion["pass"] is (criterion["achieved"] >= 1.0)
+    assert fail_result.metrics["acceptance"]["passed"] == all(
+        criterion["pass"]
+        for criterion in fail_result.metrics["acceptance"]["criteria"].values()
+    )
+    # Metrik test tidak berubah oleh ambang penerimaan.
+    assert fail_result.metrics["test"]["accuracy"] == pytest.approx(
+        pass_result.metrics["test"]["accuracy"]
+    )
+
+
+def test_failing_acceptance_does_not_abort_evaluation_or_cli(
+    tmp_path: Path,
+) -> None:
+    config, artifacts_dir, _raw_path = _build_fixture(
+        tmp_path,
+        extra_config="\n[acceptance]\nmin_accuracy = 1.0\nmin_f1_phishing = 1.0\n",
+    )
+
+    result = evaluate.run_evaluate(config)
+
+    block = result.metrics["acceptance"]
+    if block["passed"]:
+        pytest.skip("fixture mencapai metrik sempurna; tidak ada kriteria gagal")
+    assert block["failed_criteria"]
+    assert result.metrics_path.is_file()
+    assert read_json_artifact(result.metrics_path)["acceptance"] == block
+    manifest = read_json_artifact(artifacts_dir / "manifest.json")
+    assert manifest["stages"]["evaluate"]["test_read"] is True
+
+    root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(root / "src") + os.pathsep + env.get(
+        "PYTHONPATH", ""
+    )
+    env["MPLCONFIGDIR"] = "/tmp/matplotlib"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "phishing",
+            "--config",
+            str(config.source_path),
+            "evaluate",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "acceptance" in completed.stdout.lower()
+    assert "tidak lulus" in completed.stdout.lower()

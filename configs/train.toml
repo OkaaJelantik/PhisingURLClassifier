@@ -27,3 +27,8 @@ min_samples_leaf = [1, 2]
 [tuning.svm]
 C = [0.1, 1.0, 10.0]
 gamma = ["scale", 0.01]
+
+[acceptance]
+# Ambang kriteria penerimaan evaluasi; angka 0..1, semakin tinggi semakin ketat.
+min_accuracy = 0.90
+min_f1_phishing = 0.95
