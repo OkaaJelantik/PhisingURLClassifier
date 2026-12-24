@@ -32,6 +32,8 @@ Invariant yang diperiksa self-check:
   status lulus/tidak lulus per kriteria, dan status keseluruhan yang konsisten;
 * model terpilih konsisten antara ringkasan training, metrik evaluasi, dan
   manifest;
+* riwayat run (``artifacts/runs.jsonl``) memuat entri terbaru yang cocok
+  dengan artefak evaluasi dan manifest, serta seluruh run id unik;
 * artefak prediksi memuat minimal tiga profil dengan kode ``{-1, 1}``, kolom
   ``phishing_score`` bernilai 0..1, dan skor per profil di ringkasan prediksi
   cocok dengan kolom tersebut serta definisi skor evaluasi;
@@ -62,6 +64,11 @@ from .evaluate import (
     PLOT_MODEL_COMPARISON,
     EvaluateResult,
     run_evaluate,
+)
+from .history import (
+    HistoryError,
+    build_run_entry,
+    read_run_entries,
 )
 from .manifest import (
     MANIFEST_FILENAME,
@@ -652,6 +659,60 @@ def run_self_check(config: Config) -> dict[str, Any]:
         "manifest cocok dengan metrik"
         if not metric_consistency_problems
         else "; ".join(metric_consistency_problems),
+    )
+
+    # 7b. Riwayat run append-only: entri terbaru ada dan cocok dengan artefak.
+    history_problems: list[str] = []
+    try:
+        history_entries = read_run_entries(artifacts_dir)
+    except (HistoryError, OSError) as exc:
+        history_entries = []
+        history_problems.append(f"riwayat run tidak bisa dibaca: {exc}")
+    if not history_entries:
+        if not history_problems:
+            history_problems.append(
+                "berkas riwayat run tidak ada atau kosong"
+            )
+    else:
+        seen_run_ids: set[str] = set()
+        for index, entry in enumerate(history_entries, start=1):
+            run_id = entry.get("run_id")
+            if not isinstance(run_id, str) or not run_id:
+                history_problems.append(
+                    f"entri riwayat #{index} tidak memuat run_id"
+                )
+            elif run_id in seen_run_ids:
+                history_problems.append(f"run_id duplikat: {run_id}")
+            else:
+                seen_run_ids.add(run_id)
+        latest = history_entries[-1]
+        try:
+            expected = build_run_entry(
+                metrics, manifest, run_id=latest.get("run_id")
+            )
+        except HistoryError as exc:
+            history_problems.append(
+                f"entri riwayat terbaru tidak dapat direkonstruksi: {exc}"
+            )
+        else:
+            if latest != expected:
+                differing = sorted(
+                    key
+                    for key in set(expected) | set(latest)
+                    if latest.get(key) != expected.get(key)
+                )
+                history_problems.append(
+                    "entri riwayat terbaru tidak cocok dengan artefak "
+                    "evaluasi/manifest: " + ", ".join(differing)
+                )
+    _check(
+        checks,
+        "run_history",
+        not history_problems,
+        f"{len(history_entries)} entri riwayat; entri terbaru cocok dengan "
+        "artefak evaluasi dan manifest"
+        if not history_problems
+        else "; ".join(history_problems),
     )
 
     # 8. Prediksi memuat minimal tiga profil dengan label sah.

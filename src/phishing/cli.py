@@ -222,6 +222,10 @@ def _handle_evaluate(config: Config) -> int:
     for name, path in result.plot_paths.items():
         print(f"  Plot {name:<10}: {path}")
     print(f"  Manifest    : {result.manifest_path}")
+    print(
+        f"  Riwayat     : {result.history_count} entri "
+        f"({result.history_path})"
+    )
     return 0
 
 
@@ -322,6 +326,10 @@ def _handle_run(config: Config) -> int:
     print(f"  Metrik      : {result.evaluate.metrics_path}")
     for name, path in result.evaluate.plot_paths.items():
         print(f"  Plot {name:<10}: {path}")
+    print(
+        f"  Riwayat     : {result.evaluate.history_count} entri "
+        f"({result.evaluate.history_path})"
+    )
     print("=== Tahap 5/5: prediksi ===")
     print(f"  Profil      : {prediction_summary.get('rows', '?')} baris")
     _print_prediction_scores(prediction_summary)

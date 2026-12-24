@@ -100,7 +100,7 @@ Fitur paling berpengaruh pada Random Forest: `HTTPS` (0,3238), `AnchorURL` (0,24
 uv run python -m phishing run
 ```
 
-Perintah ini menjalankan lima tahap berurutan (`preprocess` → `split` → `train` → `evaluate` → `predict`), menulis artefak ke `artifacts/`, menulis plot ke `output/`, memperbarui `artifacts/manifest.json`, lalu menjalankan self-check 14 invariant eksekusi penuh. Jika berhasil, exit code 0 dan baris terakhir output menyatakan run end-to-end selesai dengan self-check lulus.
+Perintah ini menjalankan lima tahap berurutan (`preprocess` → `split` → `train` → `evaluate` → `predict`), menulis artefak ke `artifacts/`, menulis plot ke `output/`, memperbarui `artifacts/manifest.json`, lalu menjalankan self-check 15 invariant eksekusi penuh. Jika berhasil, exit code 0 dan baris terakhir output menyatakan run end-to-end selesai dengan self-check lulus.
 
 Tahap juga bisa dijalankan terpisah:
 
@@ -140,10 +140,10 @@ Semua tahap dipanggil oleh `phishing.run.run_all(config)` dan bisa juga dijalank
 1. **Preprocessing** (`phishing.preprocess.run_preprocess`) — memvalidasi skema data mentah (kolom wajib, 30 fitur numerik `{-1, 0, 1}`, target `class` `{-1, 1}`, tanpa missing value), membuang kolom `Index`, lalu melakukan dedupe per pola fitur dengan suara terbanyak dan membuang pola seri. Data mentah tidak diubah. Keluaran: `artifacts/preprocessed.csv`, `artifacts/preprocess_summary.json`.
 2. **Split** (`phishing.split.run_split`) — membagi data bersih secara terstratifikasi dan deterministik 70% train / 15% validation / 15% test dengan seed dari konfigurasi, tanpa pola fitur yang berbagi antar-himpunan. Test dikunci sampai evaluasi akhir. Keluaran: `artifacts/train.csv`, `artifacts/validation.csv`, `artifacts/test.csv`, `artifacts/split_summary.json`.
 3. **Training** (`phishing.train.run_train`) — menyiapkan kandidat Dummy (`most_frequent`), Random Forest, dan SVM RBF (`StandardScaler` di dalam pipeline); melakukan `GridSearchCV` 5-fold terstratifikasi di train; memilih model berdasarkan F1 kelas phishing di validation (accuracy sebagai tie-break); me-refit konfigurasi terbaik di train+validation. Test tidak dibaca. Keluaran: `artifacts/model_rf.pkl`, `artifacts/model_svm.pkl`, `artifacts/model_selected.pkl`, `artifacts/best_params.json`, `artifacts/train_summary.json`.
-4. **Evaluasi** (`phishing.evaluate.run_evaluate`) — mengevaluasi model terpilih sekali pada test terkunci: accuracy, precision, recall, F1 per kelas, macro, classification report, confusion matrix, dan Wilson 95% CI; 5-fold CV di train, ROC-AUC, average precision (mAP) kelas phishing untuk model terpilih dan kandidat RF/SVM (dari skor phishing yang sama dengan ROC-AUC), McNemar post-hoc RF vs SVM, feature importance Random Forest, serta penilaian kriteria penerimaan (`acceptance`) dari konfigurasi. Keluaran: `artifacts/evaluate_metrics.json` dan `output/confusion_matrix_best.png`, `output/model_comparison.png`, `output/feature_importance.png`.
+4. **Evaluasi** (`phishing.evaluate.run_evaluate`) — mengevaluasi model terpilih sekali pada test terkunci: accuracy, precision, recall, F1 per kelas, macro, classification report, confusion matrix, dan Wilson 95% CI; 5-fold CV di train, ROC-AUC, average precision (mAP) kelas phishing untuk model terpilih dan kandidat RF/SVM (dari skor phishing yang sama dengan ROC-AUC), McNemar post-hoc RF vs SVM, feature importance Random Forest, serta penilaian kriteria penerimaan (`acceptance`) dari konfigurasi. Keluaran: `artifacts/evaluate_metrics.json`, `output/confusion_matrix_best.png`, `output/model_comparison.png`, `output/feature_importance.png`, dan satu baris baru di `artifacts/runs.jsonl`.
 5. **Prediksi** (`phishing.predict.run_predict`) — membaca minimal 3 profil dari `samples/profiles.csv` (input lebih pendek ditolak), memakai `model_selected.pkl`, lalu menulis `artifacts/predictions.csv` (kolom `profile`, `true_class`, `predicted_code`, `predicted_label`, `correct`, dan `phishing_score`) dan `artifacts/predict_summary.json` (skor phishing per profil).
 
-Orkestrasi `run` menyiapkan `artifacts/manifest.json` baru lewat `start_manifest`, menambahkan entri tiap tahap lewat `record_stage`, dan menutup dengan `run_self_check` (14 cek: identitas manifest, urutan lima tahap, artefak + sidik jari, test terkunci saat training, kelengkapan metrik, keberadaan dan konsistensi blok `acceptance` terhadap konfigurasi dan metrik test, konsistensi model terpilih, konsistensi metrik manifest, validitas prediksi termasuk kolom `phishing_score` 0..1 dan kecocokannya dengan ringkasan, serta provenance data). Bila satu tahap gagal, tahap lanjutan tidak dijalankan, manifest run sukses sebelumnya dipulihkan, dan CLI mengembalikan exit code non-nol.
+Orkestrasi `run` menyiapkan `artifacts/manifest.json` baru lewat `start_manifest`, menambahkan entri tiap tahap lewat `record_stage`, dan menutup dengan `run_self_check` (15 cek: identitas manifest, urutan lima tahap, artefak + sidik jari, test terkunci saat training, kelengkapan metrik, keberadaan dan konsistensi blok `acceptance` terhadap konfigurasi dan metrik test, konsistensi model terpilih, konsistensi metrik manifest, riwayat run terbaru yang cocok dengan artefak evaluasi/manifest dan run id unik, validitas prediksi termasuk kolom `phishing_score` 0..1 dan kecocokannya dengan ringkasan, serta provenance data). Bila satu tahap gagal, tahap lanjutan tidak dijalankan, manifest run sukses sebelumnya dipulihkan, dan CLI mengembalikan exit code non-nol.
 
 Setiap tahap menulis artefak secara atomik dan mencatat manifest run di `artifacts/manifest.json`: versi manifest, versi paket, versi Python, seed, path dan hash konfigurasi, isi konfigurasi, serta daftar tahap dengan waktu selesai dan daftar artefak (path, SHA-256, ukuran).
 
@@ -185,9 +185,23 @@ Hasilnya ditulis ke blok `acceptance` pada `artifacts/evaluate_metrics.json`: se
 | `artifacts/predictions.csv` | hasil prediksi profil sampel, termasuk `phishing_score` 0..1 per profil |
 | `artifacts/predict_summary.json` | ringkasan input, model, skor phishing per profil, dan ketepatan prediksi |
 | `artifacts/manifest.json` | manifest run: konfigurasi, seed, versi, sidik jari artefak |
+| `artifacts/runs.jsonl` | riwayat run append-only: satu baris JSON per evaluasi (lihat bagian Riwayat Run) |
 | `output/confusion_matrix_best.png` | confusion matrix model terpilih pada test |
 | `output/model_comparison.png` | perbandingan accuracy RF vs SVM |
 | `output/feature_importance.png` | feature importance Random Forest |
+
+### Riwayat Run (append-only)
+
+Setiap evaluasi mencatat hasilnya sebagai satu baris baru di `artifacts/runs.jsonl` (JSON Lines) setelah metrik dan manifest tahap evaluasi tersimpan. Berkas dibuka dalam mode append dan baris lama tidak pernah diubah, ditimpa, atau diurutkan ulang; riwayat tetap tumbuh meskipun `evaluate_metrics.json` dan `manifest.json` ditimpa run berikutnya. Hapus berkas secara manual hanya bila memang ingin memulai riwayat baru. Ringkasan CLI `evaluate` dan `run` menyebut jumlah entri riwayat beserta path-nya.
+
+Setiap baris memuat:
+
+- `run_id` unik berisi timestamp selesai (UTC, `YYYYMMDDTHHMMSSZ`) dan seed, misalnya `20261224T100000Z-seed42`; bila kombinasi yang sama sudah ada (dua evaluasi pada detik dan seed yang sama), akhiran `-2`, `-3`, ... ditambahkan.
+- `finished_at` (waktu selesai tahap evaluasi, ISO UTC), `seed`, `split` (rasio `train`/`validation`/`test`), `selected_model`, `hyperparameters` (parameter terbaik model terpilih dari `best_params.json`), `config_sha256`, dan `test_rows`.
+- `metrics`: `accuracy`, `precision_phishing`, `recall_phishing`, `f1_phishing`, `f1_macro`, `roc_auc`, `average_precision` (mAP kelas phishing), serta confusion matrix kelas phishing `tp`, `fn`, `fp`, `tn`.
+- `acceptance_passed` (status penerimaan keseluruhan) dan `acceptance` (`passed`, `failed_criteria`, `criteria` dari blok acceptance di `evaluate_metrics.json`).
+
+Entri dibangun dari artefak `evaluate_metrics.json` dan `manifest.json` sehingga dapat direkonstruksi kapan pun (lihat `phishing.history.build_run_entry`). Self-check memverifikasi entri terbaru ada, cocok dengan artefak evaluasi/manifest, dan seluruh `run_id` unik; self-check gagal bila entri terbaru hilang atau tidak cocok. Riwayat ini menjadi dasar perbandingan run dengan seed, split, atau model berbeda; perintah perbandingan menyusul di tiket terpisah.
 
 ## Dataset
 
