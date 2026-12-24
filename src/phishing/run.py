@@ -29,7 +29,9 @@ Invariant yang diperiksa self-check:
   di rentang 0..1 serta definisi skor yang sama dengan ROC-AUC;
 * model terpilih konsisten antara ringkasan training, metrik evaluasi, dan
   manifest;
-* artefak prediksi memuat minimal tiga profil dengan kode ``{-1, 1}``;
+* artefak prediksi memuat minimal tiga profil dengan kode ``{-1, 1}``, kolom
+  ``phishing_score`` bernilai 0..1, dan skor per profil di ringkasan prediksi
+  cocok dengan kolom tersebut serta definisi skor evaluasi;
 * data mentah dan artefak data bersih tidak berubah sidik jarinya selama run.
 
 Menjalankan ulang ``run`` dengan konfigurasi yang sama menulis manifest baru
@@ -43,6 +45,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import pandas as pd
 
 from . import __version__
 from .artifacts import read_csv_artifact, read_json_artifact, sha256_file
@@ -65,6 +69,7 @@ from .manifest import (
 )
 from .predict import (
     MIN_PROFILE_ROWS,
+    PHISHING_SCORE_COLUMN,
     PREDICTED_CODE_COLUMN,
     PREDICTIONS_FILENAME,
     SUMMARY_FILENAME as PREDICT_SUMMARY_FILENAME,
@@ -528,6 +533,92 @@ def run_self_check(config: Config) -> dict[str, Any]:
                     "predicted_code di luar {-1, 1}: "
                     + ", ".join(map(str, invalid))
                 )
+        if PHISHING_SCORE_COLUMN not in predictions.columns:
+            prediction_problems.append(
+                f"kolom '{PHISHING_SCORE_COLUMN}' tidak ada"
+            )
+        else:
+            scores = pd.to_numeric(
+                predictions[PHISHING_SCORE_COLUMN], errors="coerce"
+            )
+            if scores.isna().any():
+                prediction_problems.append(
+                    f"nilai '{PHISHING_SCORE_COLUMN}' tidak numerik atau kosong"
+                )
+            else:
+                out_of_range = int((~scores.between(0.0, 1.0)).sum())
+                if out_of_range:
+                    prediction_problems.append(
+                        f"nilai '{PHISHING_SCORE_COLUMN}' di luar rentang "
+                        f"0..1 pada {out_of_range} baris"
+                    )
+
+    prediction_summary = None
+    try:
+        prediction_summary = read_json_artifact(
+            artifacts_dir / PREDICT_SUMMARY_FILENAME
+        )
+    except (OSError, ValueError) as exc:
+        prediction_problems.append(
+            f"{PREDICT_SUMMARY_FILENAME} tidak bisa dibaca: {exc}"
+        )
+    if isinstance(prediction_summary, dict):
+        score_definition = prediction_summary.get("score_definition")
+        average_precision_block = (
+            metrics.get("average_precision") if isinstance(metrics, dict) else None
+        )
+        if (
+            isinstance(average_precision_block, dict)
+            and score_definition
+            != average_precision_block.get("score_definition")
+        ):
+            prediction_problems.append(
+                "score_definition prediksi != average_precision evaluasi"
+            )
+        entries = prediction_summary.get("predictions")
+        if not isinstance(entries, list):
+            prediction_problems.append(
+                "ringkasan prediksi tidak memuat daftar predictions"
+            )
+        elif predictions is not None:
+            if len(entries) != len(predictions):
+                prediction_problems.append(
+                    f"jumlah skor ringkasan {len(entries)} != "
+                    f"{len(predictions)} baris predictions.csv"
+                )
+            summary_scores: dict[str, float] = {}
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                profile = entry.get("profile")
+                value = entry.get("phishing_score")
+                if (
+                    not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not 0.0 <= float(value) <= 1.0
+                ):
+                    prediction_problems.append(
+                        f"ringkasan '{profile}' tidak memuat "
+                        f"{PHISHING_SCORE_COLUMN} 0..1 yang sah"
+                    )
+                    continue
+                summary_scores[str(profile)] = float(value)
+            if (
+                predictions is not None
+                and PHISHING_SCORE_COLUMN in predictions.columns
+                and len(summary_scores) == len(predictions)
+            ):
+                for row in predictions.itertuples(index=False):
+                    profile = str(getattr(row, "profile"))
+                    csv_score = float(getattr(row, PHISHING_SCORE_COLUMN))
+                    summary_score = summary_scores.get(profile)
+                    if summary_score is None or abs(
+                        summary_score - csv_score
+                    ) > 1e-9:
+                        prediction_problems.append(
+                            f"{PHISHING_SCORE_COLUMN} profil '{profile}' "
+                            "tidak sama antara predictions.csv dan ringkasan"
+                        )
     predict_stage = stages.get("predict", {})
     if predict_stage.get("rows") != (
         len(predictions) if predictions is not None else None

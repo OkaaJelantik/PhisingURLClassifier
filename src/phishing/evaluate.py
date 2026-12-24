@@ -91,9 +91,10 @@ LABEL_ORDER: tuple[int, ...] = tuple(CLASSES)
 TOP_FEATURES = 10
 Z_95 = 1.96
 
-_SCORE_DEFINITION = (
-    "phishing score: predict_proba kelas -1, atau negasi decision_function "
-    "bila kelas positif sklearn adalah 1; semakin tinggi semakin phishing"
+SCORE_DEFINITION = (
+    "phishing score (0..1): predict_proba kelas -1, atau sigmoid dari "
+    "decision_function yang diorientasikan ke kelas -1 (negasi bila kelas "
+    "positif sklearn adalah 1); semakin tinggi semakin phishing"
 )
 
 
@@ -214,12 +215,21 @@ def _exact_binomial_two_sided_pvalue(successes: int, trials: int) -> float:
     return float(min(1.0, total))
 
 
+def _sigmoid(values: np.ndarray) -> np.ndarray:
+    """Petakan skor mentah ke rentang 0..1 secara monoton tanpa mengubah urutan."""
+    clipped = np.clip(np.asarray(values, dtype=float), -500.0, 500.0)
+    return 1.0 / (1.0 + np.exp(-clipped))
+
+
 def phishing_scores(model: Any, features: pd.DataFrame) -> np.ndarray:
-    """Skor berorientasi phishing (``-1``): semakin tinggi semakin phishing.
+    """Skor keyakinan phishing 0..1: semakin tinggi semakin phishing.
 
     Random Forest (dan model dengan ``predict_proba``) memakai probabilitas
-    kelas ``-1``. SVM (``SVC`` tanpa ``probability=True``) memakai negasi
-    ``decision_function`` bila kelas positif sklearn adalah ``1``.
+    kelas ``-1``. SVM (``SVC`` tanpa ``probability=True``) memakai orientasi
+    ``decision_function`` ke kelas ``-1`` lalu sigmoid, sehingga skor selalu
+    0..1 dan urutannya sama dengan ``decision_function`` (ROC-AUC/AP tidak
+    berubah). Nilai 0,5 adalah titik netral; semakin dekat ke 1 semakin yakin
+    phishing.
     """
     final = _final_estimator(model)
     classes = [int(label) for label in getattr(final, "classes_", LABEL_ORDER)]
@@ -238,9 +248,8 @@ def phishing_scores(model: Any, features: pd.DataFrame) -> np.ndarray:
             )
         # decision_function > 0 memprediksi classes_[-1]; orientasikan agar
         # nilai lebih besar selalu berarti lebih phishing (-1).
-        if classes[-1] == PHISHING_CLASS:
-            return decision
-        return -decision
+        oriented = decision if classes[-1] == PHISHING_CLASS else -decision
+        return _sigmoid(oriented)
 
     raise EvaluateError(
         "Model tidak menyediakan predict_proba maupun decision_function untuk ROC-AUC."
@@ -465,7 +474,7 @@ def _score_metric_blocks(
     base: dict[str, Any] = {
         "positive_class": PHISHING_CLASS,
         "positive_label": "phishing (-1)",
-        "score_definition": _SCORE_DEFINITION,
+        "score_definition": SCORE_DEFINITION,
     }
     roc_auc: dict[str, Any] = dict(base)
     average_precision: dict[str, Any] = dict(base)

@@ -163,6 +163,15 @@ def test_run_e2e_from_fresh_state_forms_all_artifacts_and_manifest(
     assert len(predictions) == 3
     assert set(predictions["profile"]) == {"Phising32Source", "ISA", "phishunt"}
     assert set(predictions["predicted_code"]) <= {-1, 1}
+    assert "phishing_score" in predictions.columns
+    assert predictions["phishing_score"].between(0.0, 1.0).all()
+    summarize = read_json_artifact(artifacts_dir / "predict_summary.json")
+    summary_scores = {
+        entry["profile"]: entry["phishing_score"]
+        for entry in summarize["predictions"]
+    }
+    for row in predictions.itertuples(index=False):
+        assert summary_scores[row.profile] == pytest.approx(row.phishing_score)
     assert manifest["stages"]["predict"]["rows"] == 3
 
     # Self-check lulus saat dijalankan ulang pada artefak yang sama.
@@ -318,6 +327,41 @@ def test_self_check_detects_missing_or_inconsistent_average_precision(
     with pytest.raises(SelfCheckError) as excinfo:
         run_self_check(config)
     assert "average_precision" in str(excinfo.value)
+
+
+def test_self_check_detects_missing_or_invalid_phishing_score(
+    tmp_path: Path,
+) -> None:
+    config_path, artifacts_dir = _prepare(tmp_path)
+    completed = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    config = load_config(config_path)
+    predictions_path = artifacts_dir / "predictions.csv"
+    manifest_path = artifacts_dir / "manifest.json"
+    original_predictions = predictions_path.read_text(encoding="utf-8")
+    original_manifest = manifest_path.read_text(encoding="utf-8")
+
+    def rewrite_predictions(frame: pd.DataFrame) -> None:
+        frame.to_csv(predictions_path, index=False)
+        manifest = json.loads(original_manifest)
+        for artifact in manifest["stages"]["predict"]["artifacts"]:
+            if artifact["path"] == "predictions.csv":
+                artifact["sha256"] = sha256_file(predictions_path)
+                artifact["bytes"] = predictions_path.stat().st_size
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    frame = pd.read_csv(predictions_path)
+    rewrite_predictions(frame.drop(columns=["phishing_score"]))
+    with pytest.raises(SelfCheckError) as excinfo:
+        run_self_check(config)
+    assert "phishing_score" in str(excinfo.value)
+
+    frame = pd.read_csv(predictions_path)
+    frame["phishing_score"] = 1.5
+    rewrite_predictions(frame)
+    with pytest.raises(SelfCheckError) as excinfo:
+        run_self_check(config)
+    assert "phishing_score" in str(excinfo.value)
 
 
 def test_self_check_detects_missing_stage_and_missing_prediction(

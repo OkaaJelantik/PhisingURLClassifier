@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.pipeline import Pipeline
+from sklearn.svm import SVC
 
 from phishing.artifacts import read_json_artifact, sha256_file
 from phishing.config import Config, load_config
@@ -20,6 +21,7 @@ from phishing.predict import (
     PREDICTED_CODE_COLUMN,
     PREDICTED_LABEL_COLUMN,
     PREDICTIONS_FILENAME,
+    PHISHING_SCORE_COLUMN,
     PROFILE_ID_COLUMN,
     SUMMARY_FILENAME,
     TRUE_CLASS_COLUMN,
@@ -61,6 +63,32 @@ def fit_tiny_model(path: Path) -> None:
                 RandomForestClassifier(random_state=0, n_estimators=10),
             )
         ]
+    )
+    model.fit(pd.DataFrame(rows, columns=list(FEATURE_COLUMNS)), labels)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        pickle.dump(model, handle)
+
+
+def fit_tiny_svm_model(path: Path) -> None:
+    """Latih dan simpan model SVM kecil (tanpa predict_proba)."""
+    rows: list[list[int]] = []
+    labels: list[int] = []
+    for _ in range(10):
+        rows.append(LEGIT_PROFILE)
+        labels.append(1)
+        rows.append(PHISHING_PROFILE)
+        labels.append(-1)
+    alternating = [
+        1 if index % 2 == 0 else -1 for index in range(len(FEATURE_COLUMNS))
+    ]
+    rows.append(alternating)
+    labels.append(1)
+    rows.append([-value for value in alternating])
+    labels.append(-1)
+
+    model = Pipeline(
+        [("classifier", SVC(C=1.0, gamma="scale", random_state=0))]
     )
     model.fit(pd.DataFrame(rows, columns=list(FEATURE_COLUMNS)), labels)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -148,6 +176,7 @@ def test_predict_writes_artifacts_labels_and_manifest(tmp_path: Path) -> None:
         PREDICTED_CODE_COLUMN,
         PREDICTED_LABEL_COLUMN,
         CORRECT_COLUMN,
+        PHISHING_SCORE_COLUMN,
     ]
     assert len(predictions) == 3
     assert set(predictions[PROFILE_ID_COLUMN]) == {
@@ -164,6 +193,19 @@ def test_predict_writes_artifacts_labels_and_manifest(tmp_path: Path) -> None:
     by_profile = predictions.set_index(PROFILE_ID_COLUMN)[PREDICTED_CODE_COLUMN]
     assert by_profile["Phising32Source"] == -1
     assert by_profile["ISA"] == 1
+
+    # Skor phishing 0..1 sama dengan probabilitas kelas -1 model terpilih,
+    # dan konsisten dengan label prediksi (phishing bila skor >= 0.5).
+    with (artifacts_dir / "model_selected.pkl").open("rb") as handle:
+        model = pickle.load(handle)
+    profile_frame = pd.read_csv(profiles_path)
+    expected_scores = model.predict_proba(
+        profile_frame[list(FEATURE_COLUMNS)]
+    )[:, list(model.classes_).index(-1)]
+    assert predictions[PHISHING_SCORE_COLUMN].between(0.0, 1.0).all()
+    assert predictions[PHISHING_SCORE_COLUMN].tolist() == pytest.approx(
+        expected_scores.tolist()
+    )
 
     summary = read_json_artifact(result.summary_path)
     assert result.summary == summary
@@ -182,9 +224,19 @@ def test_predict_writes_artifacts_labels_and_manifest(tmp_path: Path) -> None:
             "predicted_code",
             "predicted_label",
             "correct",
+            "phishing_score",
         }
         for entry in summary["predictions"]
     )
+    summary_scores = {
+        entry["profile"]: entry["phishing_score"]
+        for entry in summary["predictions"]
+    }
+    for row in predictions.itertuples(index=False):
+        assert 0.0 <= summary_scores[row.profile] <= 1.0
+        assert summary_scores[row.profile] == pytest.approx(
+            row.phishing_score
+        )
 
     manifest = read_json_artifact(result.manifest_path)
     assert "predict" in manifest["stages"]
@@ -196,6 +248,11 @@ def test_predict_writes_artifacts_labels_and_manifest(tmp_path: Path) -> None:
     assert fingerprints[SUMMARY_FILENAME] == sha256_file(result.summary_path)
     assert manifest["stages"]["predict"]["rows"] == 3
     assert manifest["stages"]["predict"]["test_read"] is False
+    manifest_scores = {
+        entry["profile"]: entry["phishing_score"]
+        for entry in manifest["stages"]["predict"]["predictions"]
+    }
+    assert manifest_scores == pytest.approx(summary_scores)
 
 
 @pytest.mark.parametrize(
@@ -288,6 +345,25 @@ def test_predict_never_reads_test_artifact(
     assert sha256_file(artifacts_dir / "test.csv")
 
 
+def test_predict_svm_score_is_unit_range_and_label_consistent(
+    tmp_path: Path,
+) -> None:
+    config, artifacts_dir, _profiles_path = prepare(tmp_path)
+    fit_tiny_svm_model(artifacts_dir / "model_selected.pkl")
+
+    result = run_predict(config)
+
+    predictions = pd.read_csv(result.predictions_path)
+    assert predictions[PHISHING_SCORE_COLUMN].between(0.0, 1.0).all()
+    assert "phishing" in result.summary["score_definition"].lower()
+    summary_scores = {
+        entry["profile"]: entry["phishing_score"]
+        for entry in result.summary["predictions"]
+    }
+    for row in predictions.itertuples(index=False):
+        assert summary_scores[row.profile] == pytest.approx(row.phishing_score)
+
+
 def test_cli_predict_subcommand(tmp_path: Path) -> None:
     config, artifacts_dir, _profiles_path = prepare(tmp_path)
     env = os.environ.copy()
@@ -313,6 +389,11 @@ def test_cli_predict_subcommand(tmp_path: Path) -> None:
     stdout = completed.stdout.lower()
     assert "prediksi selesai" in stdout
     assert "3 baris" in stdout
+    assert "skor" in stdout
+    predictions = pd.read_csv(artifacts_dir / PREDICTIONS_FILENAME)
+    for row in predictions.itertuples(index=False):
+        assert row.profile in completed.stdout
+        assert f"{row.phishing_score:.4f}" in completed.stdout
     assert (artifacts_dir / PREDICTIONS_FILENAME).is_file()
     assert (artifacts_dir / SUMMARY_FILENAME).is_file()
     manifest = read_json_artifact(artifacts_dir / "manifest.json")

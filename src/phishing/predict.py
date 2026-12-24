@@ -21,11 +21,13 @@ Artefak yang ditulis (semua di ``artifacts_dir``):
 
 * ``predictions.csv`` — satu baris per profil: ``profile``, ``true_class``,
   ``predicted_code`` (``-1``/``1``), ``predicted_label``
-  (``"Phishing"``/``"Legitimate"``), dan ``correct`` (``"yes"``/``"no"``;
-  kosong bila kelas acuan tidak tersedia).
+  (``"Phishing"``/``"Legitimate"``), ``correct`` (``"yes"``/``"no"``;
+  kosong bila kelas acuan tidak tersedia), dan ``phishing_score`` (0..1,
+  definisi skor yang sama dengan evaluasi/ROC-AUC/AP).
 * ``predict_summary.json`` — jumlah baris, path/sidik jari input, nama dan
-  sumber model, penanda ``test_read``/``test_locked``, serta daftar prediksi.
-  Kunci ``rows`` dipakai CLI untuk melaporkan jumlah profil.
+  sumber model, penanda ``test_read``/``test_locked``, definisi skor, serta
+  daftar prediksi berisi ``phishing_score`` per profil. Kunci ``rows``
+  dipakai CLI untuk melaporkan jumlah profil.
 
 Entri tahap ``predict`` juga ditambahkan ke ``artifacts/manifest.json``.
 
@@ -44,6 +46,7 @@ Tiga profil bawaan di ``samples/profiles.csv`` sengaja mewakili tiga kasus:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -52,6 +55,7 @@ import pandas as pd
 
 from .artifacts import sha256_file, write_csv_artifact, write_json_artifact
 from .config import Config
+from .evaluate import SCORE_DEFINITION, EvaluateError, phishing_scores
 from .manifest import MANIFEST_FILENAME, record_stage
 from .preprocess import CLASSES, FEATURE_COLUMNS, TARGET_COLUMN
 from .train import SELECTED_MODEL_FILENAME, load_selected_model, load_train_summary
@@ -67,6 +71,7 @@ TRUE_CLASS_COLUMN = "true_class"
 PREDICTED_CODE_COLUMN = "predicted_code"
 PREDICTED_LABEL_COLUMN = "predicted_label"
 CORRECT_COLUMN = "correct"
+PHISHING_SCORE_COLUMN = "phishing_score"
 
 LABELS: dict[int, str] = {-1: "Phishing", 1: "Legitimate"}
 
@@ -76,6 +81,7 @@ _RESULT_COLUMNS: tuple[str, ...] = (
     PREDICTED_CODE_COLUMN,
     PREDICTED_LABEL_COLUMN,
     CORRECT_COLUMN,
+    PHISHING_SCORE_COLUMN,
 )
 
 
@@ -298,6 +304,17 @@ def run_predict(config: Config) -> PredictResult:
             "Model terpilih mengeluarkan label di luar {-1, 1}: "
             + ", ".join(map(str, invalid_predictions))
         )
+    try:
+        raw_scores = phishing_scores(model, features)
+    except EvaluateError as exc:
+        raise PredictError(str(exc)) from exc
+    scores = [float(value) for value in raw_scores]
+    if len(scores) != len(predicted_codes):
+        raise PredictError(
+            "Jumlah skor phishing tidak sama dengan jumlah profil."
+        )
+    if any(not math.isfinite(score) or not 0.0 <= score <= 1.0 for score in scores):
+        raise PredictError("Skor phishing model terpilih berada di luar rentang 0..1.")
 
     has_target = TARGET_COLUMN in frame.columns
     profile_ids = frame[identifier].astype(str).tolist()
@@ -323,6 +340,7 @@ def run_predict(config: Config) -> PredictResult:
                 "predicted_code": predicted_code,
                 "predicted_label": predicted_label,
                 "correct": correct,
+                "phishing_score": scores[index],
             }
         )
 
@@ -333,6 +351,7 @@ def run_predict(config: Config) -> PredictResult:
             PREDICTED_CODE_COLUMN: predicted_codes,
             PREDICTED_LABEL_COLUMN: [LABELS[code] for code in predicted_codes],
             CORRECT_COLUMN: correctness,
+            PHISHING_SCORE_COLUMN: scores,
         },
         columns=list(_RESULT_COLUMNS),
     )
@@ -350,6 +369,7 @@ def run_predict(config: Config) -> PredictResult:
         },
         "model_name": model_name,
         "model_source": SELECTED_MODEL_FILENAME,
+        "score_definition": SCORE_DEFINITION,
         "test_read": False,
         "test_locked": True,
         "predictions": prediction_entries,

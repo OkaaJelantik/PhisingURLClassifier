@@ -224,12 +224,27 @@ def _handle_evaluate(config: Config) -> int:
     return 0
 
 
+def _print_prediction_scores(summary: dict) -> None:
+    """Cetak skor phishing per profil dari ringkasan prediksi."""
+    entries = summary.get("predictions", [])
+    print("  Skor phishing per profil:")
+    for entry in entries:
+        score = entry.get("phishing_score")
+        score_text = f"{score:.4f}" if isinstance(score, (int, float)) else "?"
+        print(
+            f"    {entry.get('profile', '?')}: phishing_score={score_text} "
+            f"(prediksi={entry.get('predicted_label', '?')}, "
+            f"benar={entry.get('correct')})"
+        )
+
+
 def _handle_predict(config: Config) -> int:
     from .predict import run_predict
 
     result = run_predict(config)
     print("Tahap prediksi selesai.")
     print(f"  Profil      : {result.summary.get('rows', '?')} baris")
+    _print_prediction_scores(result.summary)
     print(f"  Prediksi    : {result.predictions_path}")
     print(f"  Ringkasan   : {result.summary_path}")
     print(f"  Manifest    : {result.manifest_path}")
@@ -294,6 +309,7 @@ def _handle_run(config: Config) -> int:
         print(f"  Plot {name:<10}: {path}")
     print("=== Tahap 5/5: prediksi ===")
     print(f"  Profil      : {prediction_summary.get('rows', '?')} baris")
+    _print_prediction_scores(prediction_summary)
     print(f"  Prediksi    : {result.predict.predictions_path}")
     print("=== Self-check ===")
     for check in result.self_check["checks"]:
