@@ -1,7 +1,8 @@
 """Command line interface ``python -m phishing``.
 
 Subcommand yang tersedia: ``preprocess``, ``split``, ``train``, ``evaluate``,
-``predict``, dan ``run`` (orkestrasi lima tahap + self-check).
+ ``predict``, ``run`` (orkestrasi lima tahap + self-check), dan ``compare``
+(perbandingan multi-seed tanpa prediksi).
 """
 
 from __future__ import annotations
@@ -110,6 +111,24 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"berkas konfigurasi TOML (default: {DEFAULT_CONFIG_PATH})",
     )
     run_parser.set_defaults(handler=_handle_run)
+
+    compare_parser = subparsers.add_parser(
+        "compare",
+        help="bandingkan beberapa seed (preprocess sekali, tanpa prediksi)",
+    )
+    compare_parser.add_argument(
+        "--config",
+        "-c",
+        default=argparse.SUPPRESS,
+        help=f"berkas konfigurasi TOML (default: {DEFAULT_CONFIG_PATH})",
+    )
+    compare_parser.add_argument(
+        "--seeds",
+        default=None,
+        help="daftar seed dipisah koma, misalnya 42,7,13 "
+        "(default: seed dari konfigurasi)",
+    )
+    compare_parser.set_defaults(handler=_handle_compare)
     return parser
 
 
@@ -354,12 +373,106 @@ def _handle_run(config: Config) -> int:
     return 0
 
 
+def _format_delta_metric(value: float | None) -> str:
+    return "-" if value is None else f"{value:+.4f}"
+
+
+def _format_delta_count(value: int | float | None) -> str:
+    return "-" if value is None else f"{int(round(value)):+d}"
+
+
+def _print_compare_tables(summary: dict) -> None:
+    """Cetak tabel metrik per seed dan tabel delta terhadap entri sebelumnya."""
+    entries = summary["entries"]
+    print("=== Perbandingan metrik per seed (urutan eksekusi) ===")
+    header = (
+        f"{'run_id':<28} {'seed':>5} {'model':<13} "
+        f"{'accuracy':>8} {'f1_phish':>8} {'roc_auc':>8} "
+        f"{'avg_prec':>8} {'fn':>4} {'fp':>4} {'accept':>6}"
+    )
+    print(header)
+    print("-" * len(header))
+    for entry in entries:
+        metrics = entry["metrics"]
+        print(
+            f"{entry['run_id']:<28} {entry['seed']:>5} "
+            f"{entry['selected_model']:<13} "
+            f"{metrics['accuracy']:>8.4f} "
+            f"{metrics['f1_phishing']:>8.4f} "
+            f"{metrics['roc_auc']:>8.4f} "
+            f"{metrics['average_precision']:>8.4f} "
+            f"{metrics['fn']:>4d} {metrics['fp']:>4d} "
+            f"{('LULUS' if entry['acceptance_passed'] else 'GAGAL'):>6}"
+        )
+
+    print("=== Selisih terhadap entri sebelumnya (current - previous) ===")
+    print(
+        f"{'seed':>5} {'accuracy':>9} {'f1_phish':>9} {'roc_auc':>9} "
+        f"{'avg_prec':>9} {'fn':>5} {'fp':>5}"
+    )
+    print("-" * 62)
+    for entry in entries:
+        deltas = entry["deltas"]
+        if deltas is None:
+            print(f"{entry['seed']:>5} (tidak ada entri sebelumnya)")
+            continue
+        print(
+            f"{entry['seed']:>5} "
+            f"{_format_delta_metric(deltas['accuracy']):>9} "
+            f"{_format_delta_metric(deltas['f1_phishing']):>9} "
+            f"{_format_delta_metric(deltas['roc_auc']):>9} "
+            f"{_format_delta_metric(deltas['average_precision']):>9} "
+            f"{_format_delta_count(deltas['fn']):>5} "
+            f"{_format_delta_count(deltas['fp']):>5}"
+        )
+
+
+def _handle_compare(config: Config, seeds: str | None = None) -> int:
+    from .compare import run_compare
+
+    result = run_compare(config, seeds=seeds)
+    print("=== Compare multi-seed ===")
+    print(
+        f"  Preprocessing: {result.preprocess.summary['rows_raw']} baris mentah -> "
+        f"{result.preprocess.summary['rows_clean']} baris bersih (sekali di awal)"
+    )
+    print("  Seed: " + ", ".join(str(seed) for seed in result.summary["seeds"]))
+    _print_compare_tables(result.summary)
+    print("  Delta = current - previous (metrik sekarang dikurangi entri sebelumnya).")
+    print("=== Self-check (empat tahap, tanpa prediksi) ===")
+    for check in result.self_check["checks"]:
+        print(f"  [OK] {check['name']}: {check['detail']}")
+    print(
+        f"  {result.self_check['passed_count']}/"
+        f"{result.self_check['total_count']} cek lulus"
+    )
+    print("=== Artefak dan riwayat ===")
+    print(f"  Ringkasan   : {result.summary_path}")
+    print(f"  Manifest    : {result.manifest_path}")
+    print(f"  Seed akhir  : {result.manifest['seed']}")
+    print("  Tahap       : " + ", ".join(result.manifest["stages"]))
+    print(f"  Metrik      : {result.evaluate.metrics_path}")
+    print(
+        f"  Riwayat     : {result.evaluate.history_count} entri "
+        f"({result.evaluate.history_path}); +{len(result.entries)} entri dari compare"
+    )
+    print(
+        "  Artefak tahap akhir (model, metrik, manifest) mencerminkan seed "
+        f"terakhir: {result.manifest['seed']}."
+    )
+    print("  Prediksi tidak dijalankan selama compare.")
+    print("Compare selesai; self-check lulus.")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Jalankan CLI dan kembalikan exit code (0 sukses, non-nol gagal)."""
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
+        if getattr(args, "command", None) == "compare":
+            return int(args.handler(config, args.seeds))
         return int(args.handler(config))
     except (
         ConfigError,

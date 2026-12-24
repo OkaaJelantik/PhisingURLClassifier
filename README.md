@@ -61,7 +61,8 @@ Fitur paling berpengaruh pada Random Forest: `HTTPS` (0,3238), `AnchorURL` (0,24
 │   │   ├── train.py         # tuning, seleksi validation, refit train+val
 │   │   ├── evaluate.py      # evaluasi test terkunci + plot
 │   │   ├── predict.py       # prediksi profil sampel dari CSV
-│   │   └── run.py           # orkestrasi run + self-check
+│   │   ├── run.py           # orkestrasi run + self-check
+│   │   └── compare.py       # perbandingan multi-seed tanpa prediksi
 │   └── demo.ipynb           # notebook demo memakai library phishing
 ├── configs/
 │   └── train.toml           # sumber tunggal parameter workflow
@@ -77,7 +78,7 @@ Fitur paling berpengaruh pada Random Forest: `HTTPS` (0,3238), `AnchorURL` (0,24
 │   ├── laporan.md           # laporan tugas (out of scope sesi development)
 │   └── panduan_proyek_phishing.docx
 ├── tests/                   # pytest: invariant unit + e2e CLI
-├── docs/adr/                # keputusan arsitektur 0001–0009
+├── docs/adr/                # keputusan arsitektur 0001–0010
 ├── docs/agents/             # panduan issue tracker, triage label, domain docs
 ├── regresi3.py              # skrip referensi dosen (read-only)
 ├── PRD.md
@@ -113,6 +114,20 @@ uv run python -m phishing predict
 ```
 
 Setiap subcommand menerima `--config`/`-c` (default `configs/train.toml`). Tahap membaca artefak tahap sebelumnya di `artifacts/`.
+
+### Perbandingan Multi-Seed (`compare`)
+
+```bash
+uv run python -m phishing compare --seeds 42,7,13
+```
+
+`compare` menjalankan preprocessing **sekali di awal**, lalu untuk setiap seed dalam urutan eksekusi (`42`, lalu `7`, lalu `13`) menjalankan split, training, dan evaluasi dengan seed tersebut. `--seeds` menerima daftar bilangan bulat dipisah koma; bila dihilangkan, compare memakai seed dari konfigurasi. Daftar kosong atau entri yang bukan bilangan bulat ditolak dengan pesan error dan tidak menulis artefak. Tahap prediksi **tidak dijalankan** selama compare.
+
+Setiap seed menambah satu entri baru di `artifacts/runs.jsonl`. Perintah mencetak tabel metrik per seed (run id, seed, model, accuracy, F1 phishing, ROC-AUC, average precision, FN, FP, status acceptance) beserta tabel selisih terhadap entri sebelumnya dalam urutan eksekusi. Selisih (delta) didefinisikan sebagai **`current - previous`** (metrik baris sekarang dikurangi metrik baris sebelumnya); nilai positif berarti metrik sekarang lebih besar. Untuk metrik yang semakin tinggi semakin baik (accuracy, F1, ROC-AUC, average precision) delta positif berarti membaik; untuk `fn`/`fp` delta positif berarti jumlah error bertambah. Entri pertama tidak punya selisih (`deltas: null`).
+
+Ringkasan perbandingan ditulis ke `artifacts/compare_summary.json`: daftar `seeds`, definisi delta, `entries` per seed berisi `run_id`, `seed`, `selected_model`, `metrics` (11 metrik riwayat run), `acceptance_passed`, dan `deltas` (selisih semua metrik terhadap entri sebelumnya; `null` untuk entri pertama). Angka pada tabel CLI diambil dari sumber yang sama dengan ringkasan JSON dan riwayat run.
+
+Setelah seed terakhir selesai, artefak tahap akhir (`model_selected.pkl` dan model kandidat, split/train/evaluate summary, `evaluate_metrics.json`, plot, `manifest.json`) konsisten dengan **seed terakhir** dan lolos self-check empat tahap (`preprocess`, `split`, `train`, `evaluate`; 14 cek, tanpa cek prediksi). Seluruh seed tetap tercatat di riwayat run; artefak tahap yang ditimpa tidak menghapus entri riwayat. Prediksi tidak dijalankan, sehingga `predictions.csv`/`predict_summary.json` tidak dibuat dan tahap `predict` tidak tercatat di manifest. Bila compare gagal, manifest run sebelumnya dipulihkan; entri riwayat yang sudah sempat ditambahkan tetap ada karena riwayat append-only.
 
 ### Menjalankan Notebook Demo
 
@@ -186,6 +201,7 @@ Hasilnya ditulis ke blok `acceptance` pada `artifacts/evaluate_metrics.json`: se
 | `artifacts/predict_summary.json` | ringkasan input, model, skor phishing per profil, dan ketepatan prediksi |
 | `artifacts/manifest.json` | manifest run: konfigurasi, seed, versi, sidik jari artefak |
 | `artifacts/runs.jsonl` | riwayat run append-only: satu baris JSON per evaluasi (lihat bagian Riwayat Run) |
+| `artifacts/compare_summary.json` | ringkasan perbandingan multi-seed: metrik per seed dan delta terhadap entri sebelumnya (dibuat oleh `compare`) |
 | `output/confusion_matrix_best.png` | confusion matrix model terpilih pada test |
 | `output/model_comparison.png` | perbandingan accuracy RF vs SVM |
 | `output/feature_importance.png` | feature importance Random Forest |
@@ -201,7 +217,7 @@ Setiap baris memuat:
 - `metrics`: `accuracy`, `precision_phishing`, `recall_phishing`, `f1_phishing`, `f1_macro`, `roc_auc`, `average_precision` (mAP kelas phishing), serta confusion matrix kelas phishing `tp`, `fn`, `fp`, `tn`.
 - `acceptance_passed` (status penerimaan keseluruhan) dan `acceptance` (`passed`, `failed_criteria`, `criteria` dari blok acceptance di `evaluate_metrics.json`).
 
-Entri dibangun dari artefak `evaluate_metrics.json` dan `manifest.json` sehingga dapat direkonstruksi kapan pun (lihat `phishing.history.build_run_entry`). Self-check memverifikasi entri terbaru ada, cocok dengan artefak evaluasi/manifest, dan seluruh `run_id` unik; self-check gagal bila entri terbaru hilang atau tidak cocok. Riwayat ini menjadi dasar perbandingan run dengan seed, split, atau model berbeda; perintah perbandingan menyusul di tiket terpisah.
+Entri dibangun dari artefak `evaluate_metrics.json` dan `manifest.json` sehingga dapat direkonstruksi kapan pun (lihat `phishing.history.build_run_entry`). Self-check memverifikasi entri terbaru ada, cocok dengan artefak evaluasi/manifest, dan seluruh `run_id` unik; self-check gagal bila entri terbaru hilang atau tidak cocok. Riwayat ini menjadi dasar perbandingan run dengan seed, split, atau model berbeda lewat subcommand `compare` (lihat bagian Perbandingan Multi-Seed).
 
 ## Dataset
 
