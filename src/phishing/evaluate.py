@@ -512,10 +512,15 @@ def _score_metric_blocks(
     }
     roc_auc: dict[str, Any] = dict(base)
     average_precision: dict[str, Any] = dict(base)
+    def clamp_unit(value: float) -> float:
+        # Skor sklearn bisa menghasilkan 1.0000000000000002 karena pembulatan
+        # floating point saat klasifikasi sempurna; jaga kontrak 0..1.
+        return float(min(1.0, max(0.0, value)))
+
     for name, model in models.items():
         scores = phishing_scores(model, x_test)
-        roc_auc[name] = float(roc_auc_score(y_binary, scores))
-        average_precision[name] = float(
+        roc_auc[name] = clamp_unit(roc_auc_score(y_binary, scores))
+        average_precision[name] = clamp_unit(
             average_precision_score(y_binary, scores)
         )
     return {"roc_auc": roc_auc, "average_precision": average_precision}

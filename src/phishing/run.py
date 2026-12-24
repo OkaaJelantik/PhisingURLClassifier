@@ -118,6 +118,14 @@ STAGE_ORDER: tuple[str, ...] = (
     "predict",
 )
 
+# Tahap yang diperiksa self-check untuk ``compare`` (tanpa prediksi).
+COMPARE_STAGE_ORDER: tuple[str, ...] = (
+    "preprocess",
+    "split",
+    "train",
+    "evaluate",
+)
+
 # Artefak wajib tiap tahap. Path relatif terhadap ``artifacts_dir`` kecuali
 # plot evaluasi yang berada di ``output_dir``.
 REQUIRED_ARTIFACTS: dict[str, tuple[str, ...]] = {
@@ -369,11 +377,16 @@ def _acceptance_problems(metrics: dict[str, Any], config: Config) -> list[str]:
     return problems
 
 
-def run_self_check(config: Config) -> dict[str, Any]:
+def run_self_check(
+    config: Config, *, include_predict: bool = True
+) -> dict[str, Any]:
     """Verifikasi invariant eksekusi penuh dan kembalikan laporan self-check.
 
     Args:
         config: konfigurasi run yang sudah divalidasi.
+        include_predict: bila ``False``, verifikasi empat tahap
+            (preprocess, split, train, evaluate) dan lewati cek prediksi;
+            dipakai oleh :func:`phishing.compare.run_compare`.
 
     Returns:
         Laporan ``{"passed": True, "checks": [{"name", "passed", "detail"}]}``
@@ -414,17 +427,20 @@ def run_self_check(config: Config) -> dict[str, Any]:
         else "; ".join(identity_problems),
     )
 
-    # 2. Manifest memuat tepat lima tahap berurutan.
+    expected_stages = STAGE_ORDER if include_predict else COMPARE_STAGE_ORDER
+    stage_label = "lima" if include_predict else "empat"
+
+    # 2. Manifest memuat tepat tahap yang diharapkan secara berurutan.
     stage_names = tuple(stages)
     _check(
         checks,
         "manifest_stages",
-        stage_names == STAGE_ORDER,
+        stage_names == expected_stages,
         "tahap manifest: " + ", ".join(stage_names or ("(kosong)",)),
     )
 
     # 3. Setiap tahap punya artefak lengkap dan sidik jari cocok.
-    for stage in STAGE_ORDER:
+    for stage in expected_stages:
         entry = stages.get(stage)
         problems: list[str] = []
         recorded_paths: set[Path] = set()
@@ -838,14 +854,15 @@ def run_self_check(config: Config) -> dict[str, Any]:
             f"manifest predict.rows={predict_stage.get('rows')!r} != "
             f"{len(predictions) if predictions is not None else None!r}"
         )
-    _check(
-        checks,
-        "predictions_valid",
-        not prediction_problems,
-        f"{len(predictions) if predictions is not None else 0} prediksi sah"
-        if not prediction_problems
-        else "; ".join(prediction_problems),
-    )
+    if include_predict:
+        _check(
+            checks,
+            "predictions_valid",
+            not prediction_problems,
+            f"{len(predictions) if predictions is not None else 0} prediksi sah"
+            if not prediction_problems
+            else "; ".join(prediction_problems),
+        )
 
     # 9. Data mentah dan data bersih tidak berubah sidik jarinya.
     provenance_problems: list[str] = []
