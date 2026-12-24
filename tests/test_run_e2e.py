@@ -129,8 +129,25 @@ def test_run_e2e_from_fresh_state_forms_all_artifacts_and_manifest(
         }
         for name in names:
             path = artifacts_dir / name
+            if stage == "preprocess" and name == "preprocessed.csv":
+                path = tmp_path / name
+                recorded = str(path)
+            elif stage == "split" and name in (
+                "train.csv",
+                "validation.csv",
+                "test.csv",
+            ):
+                subdir = {
+                    "train.csv": "train",
+                    "validation.csv": "validation",
+                    "test.csv": "test",
+                }[name]
+                path = tmp_path / "split" / subdir / name
+                recorded = str(path)
+            else:
+                recorded = name
             assert path.is_file(), f"artefak {stage}/{name} hilang"
-            assert fingerprints[name] == sha256_file(path)
+            assert fingerprints[recorded] == sha256_file(path)
         if stage == "evaluate":
             for name in EVALUATE_PLOTS:
                 plot = tmp_path / "output" / name
@@ -215,8 +232,10 @@ def test_run_stops_on_stage_failure_with_nonzero_exit_and_no_downstream_stages(
     assert "train" not in manifest["stages"]
     assert "evaluate" not in manifest["stages"]
     assert "predict" not in manifest["stages"]
-    for name in ("preprocessed.csv", "train.csv", "test.csv", "predictions.csv"):
-        assert not (artifacts_dir / name).exists()
+    for name in ("train.csv", "validation.csv", "test.csv"):
+        assert not (tmp_path / "split").exists()
+    assert not (artifacts_dir / "predictions.csv").exists()
+    assert not (tmp_path / "preprocessed.csv").exists()
 
 
 def test_run_failure_preserves_previous_manifest(
@@ -252,7 +271,7 @@ def test_rerun_same_config_rewrites_manifest_and_keeps_artifacts_valid(
     assert first.returncode == 0, first.stderr
     first_manifest = read_json_artifact(artifacts_dir / "manifest.json")
     first_predictions = sha256_file(artifacts_dir / "predictions.csv")
-    first_test = sha256_file(artifacts_dir / "test.csv")
+    first_test = sha256_file(tmp_path / "split" / "test" / "test.csv")
 
     time.sleep(1.1)
     second = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
@@ -273,7 +292,7 @@ def test_rerun_same_config_rewrites_manifest_and_keeps_artifacts_valid(
     )
     # Artefak deterministik dengan seed sama; seluruh sidik jari tetap cocok.
     assert sha256_file(artifacts_dir / "predictions.csv") == first_predictions
-    assert sha256_file(artifacts_dir / "test.csv") == first_test
+    assert sha256_file(tmp_path / "split" / "test" / "test.csv") == first_test
     for stage, entry in second_manifest["stages"].items():
         for artifact in entry["artifacts"]:
             path = Path(artifact["path"])
@@ -295,7 +314,7 @@ def test_self_check_detects_tampered_artifact(tmp_path: Path) -> None:
     config = load_config(config_path)
 
     # Ubah isi artefak tanpa memperbarui manifest -> sha256 tidak cocok.
-    (artifacts_dir / "preprocessed.csv").write_text(
+    (tmp_path / "preprocessed.csv").write_text(
         "UsingIP,class\n1,-1\n", encoding="utf-8"
     )
     with pytest.raises(SelfCheckError) as excinfo:

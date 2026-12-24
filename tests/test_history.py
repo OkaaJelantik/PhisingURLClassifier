@@ -40,11 +40,14 @@ def _build_fixture(tmp_path: Path) -> tuple[Config, Path]:
         test_ratio=0.15,
         seed=42,
     )
-    parts.train.to_csv(artifacts_dir / split.TRAIN_FILENAME, index=False)
+    split_dir = tmp_path / "split"
+    for sub in split.SPLIT_SUBDIRS:
+        (split_dir / sub).mkdir(parents=True, exist_ok=True)
+    parts.train.to_csv(split_dir / "train" / split.TRAIN_FILENAME, index=False)
     parts.validation.to_csv(
-        artifacts_dir / split.VALIDATION_FILENAME, index=False
+        split_dir / "validation" / split.VALIDATION_FILENAME, index=False
     )
-    parts.test.to_csv(artifacts_dir / split.TEST_FILENAME, index=False)
+    parts.test.to_csv(split_dir / "test" / split.TEST_FILENAME, index=False)
     combined = pd.concat([parts.train, parts.validation], ignore_index=True)
     features = combined[list(FEATURE_COLUMNS)]
     target = combined[TARGET_COLUMN]

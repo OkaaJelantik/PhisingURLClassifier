@@ -15,7 +15,8 @@ Aturan (ADR 0008):
 * Prediksi memakai model terpilih yang sudah di-refit train+validation
   (``artifacts/model_selected.pkl`` lewat
   :func:`phishing.train.load_selected_model`). Tahap ini tidak pernah membaca
-  atau mengubah ``artifacts/test.csv``; test tetap terkunci untuk evaluasi.
+  atau mengubah ``dataset/split/test/test.csv``; test tetap terkunci untuk
+  evaluasi.
 
 Artefak yang ditulis (semua di ``artifacts_dir``):
 
@@ -48,6 +49,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +57,7 @@ import pandas as pd
 
 from .artifacts import sha256_file, write_csv_artifact, write_json_artifact
 from .config import Config
+from .manifest import config_sha256
 from .evaluate import SCORE_DEFINITION, EvaluateError, phishing_scores
 from .manifest import MANIFEST_FILENAME, record_stage
 from .preprocess import CLASSES, FEATURE_COLUMNS, TARGET_COLUMN
@@ -270,6 +273,62 @@ def _selected_model_name(artifacts_dir: Path, model: Any) -> str:
     return class_names.get(estimator_name, estimator_name)
 
 
+def _format_predict_log_entry(summary: dict[str, Any]) -> str:
+    """Format satu blok Markdown untuk catatan eksekusi prediksi."""
+    lines = [
+        "# Catatan eksekusi prediksi",
+        "",
+        f"- Waktu eksekusi: {summary['executed_at']}",
+        f"- Konfigurasi: `{summary['config_sha256']}`",
+        f"- Sumber profil: `{summary['input_path']}` ({summary['rows']} baris, "
+        f"sha256 `{summary['input_sha256'][:12]}…`)",
+        f"- Model: `{summary['model_name']}` (dari `{summary['model_source']}`)",
+        f"- Test: terkunci (test_read={summary['test_read']}, "
+        f"test_locked={summary['test_locked']})",
+    ]
+    if summary.get("has_true_class"):
+        lines.append(
+            f"- Benar: {summary['correct_count']} dari {summary['rows']} "
+            f"(accuracy {summary['accuracy']:.4f})"
+        )
+    lines += [
+        "",
+        "| Profil | Kelas acuan | Prediksi | Skor phishing | Benar? |",
+        "|---|---|---|---|---|",
+    ]
+    for entry in summary["predictions"]:
+        true_class = entry["true_class"]
+        true_label = "" if true_class is None else str(true_class)
+        correct = "" if entry["correct"] is None else str(entry["correct"])
+        lines.append(
+            f"| {entry['profile']} | {true_label} | {entry['predicted_label']} "
+            f"({entry['predicted_code']}) | {entry['phishing_score']:.4f} | "
+            f"{correct} |"
+        )
+    lines += [
+        "",
+        f"Hash hasil artefak (predict_summary.json): "
+        f"`{summary.get('result_hash', '-')}`",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _write_predict_note(
+    log_dir: Path, summary: dict[str, Any], executed_at: datetime
+) -> Path:
+    """Tulis catatan eksekusi prediksi satu berkas per tanggal (UTC)."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"predict-{executed_at.date().isoformat()}.md"
+    entry = _format_predict_log_entry(summary)
+    if log_path.exists():
+        existing = log_path.read_text(encoding="utf-8").rstrip("\n")
+        text = existing + "\n\n---\n\n" + entry
+    else:
+        text = entry
+    log_path.write_text(text, encoding="utf-8")
+    return log_path
+
+
 def run_predict(config: Config) -> PredictResult:
     """Jalankan tahap prediksi profil sampel, tulis artefak + manifest.
 
@@ -388,7 +447,19 @@ def run_predict(config: Config) -> PredictResult:
     predictions_path = artifacts_dir / PREDICTIONS_FILENAME
     summary_path = artifacts_dir / SUMMARY_FILENAME
     write_csv_artifact(predictions_path, predictions)
-    write_json_artifact(summary_path, summary)
+    executed_at = datetime.now(timezone.utc)
+    summary["executed_at"] = executed_at.isoformat(timespec="seconds")
+    summary["config_sha256"] = config_sha256(config)
+    if config.paths.log_dir is not None:
+        summary["log_path"] = str(
+            Path(config.paths.log_dir)
+            / f"predict-{executed_at.date().isoformat()}.md"
+        )
+    result_hash = sha256_file(write_json_artifact(summary_path, summary))
+    summary["result_hash"] = result_hash
+    summary_path = write_json_artifact(summary_path, summary)
+    if config.paths.log_dir is not None:
+        _write_predict_note(Path(config.paths.log_dir), summary, executed_at)
 
     manifest = record_stage(
         artifacts_dir,

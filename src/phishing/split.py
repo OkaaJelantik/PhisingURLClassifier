@@ -2,8 +2,9 @@
 
 Aturan (ADR 0002):
 
-* Input adalah artefak data bersih ``artifacts/preprocessed.csv`` hasil
-  preprocessing; data mentah tidak disentuh.
+* Input adalah artefak data bersih ``preprocessed.csv`` di direktori data mentah
+  (default ``dataset/preprocessed.csv``) hasil preprocessing; data mentah tidak
+  disentuh.
 * Data bersih dibagi menjadi train, validation, dan test dengan rasio dari
   konfigurasi dan seed tetap.
 * Pembagian terstratifikasi: proporsi kelas ``-1``/``1`` di setiap himpunan
@@ -17,10 +18,12 @@ Test terkunci: artefak ``test.csv`` hanya boleh dibaca tahap evaluasi akhir
 dan ``validation.csv``; modul ini menyediakan :func:`load_train_validation`
 dan :func:`load_test` agar batas itu eksplisit di kode.
 
-Artefak yang ditulis: ``artifacts/train.csv``, ``artifacts/validation.csv``,
-``artifacts/test.csv`` (masing-masing 30 fitur + ``class``), dan
-``artifacts/split_summary.json``; entri tahap ``split`` ditambahkan ke
-``artifacts/manifest.json``.
+Artefak yang ditulis: ``dataset/split/train/train.csv``,
+``dataset/split/validation/validation.csv``, ``dataset/split/test/test.csv``
+(masing-masing 30 fitur + ``class``; direktori ``dataset/split`` berada di
+samping data mentah), ``artifacts/split_summary.json``, dan log eksekusi
+per tanggal ``artifacts/log/split-YYYY-MM-DD.md``; entri tahap ``split``
+ditambahkan ke ``artifacts/manifest.json``.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -41,7 +45,7 @@ from .artifacts import (
     write_json_artifact,
 )
 from .config import Config
-from .manifest import MANIFEST_FILENAME, record_stage
+from .manifest import MANIFEST_FILENAME, config_sha256, record_stage
 from .preprocess import (
     CLASSES,
     CLEAN_DATA_FILENAME,
@@ -54,10 +58,32 @@ TRAIN_FILENAME = "train.csv"
 VALIDATION_FILENAME = "validation.csv"
 TEST_FILENAME = "test.csv"
 SUMMARY_FILENAME = "split_summary.json"
+SPLIT_DIRNAME = "split"
+SPLIT_SUBDIRS = ("train", "validation", "test")
 
 MIN_ROWS = 3
 _RATIO_TOLERANCE = 1e-9
 _SET_NAMES = ("train", "validation", "test")
+
+
+def split_dir_for(config: Config) -> Path:
+    """Direktori keluaran split: ``<dir data mentah>/split``."""
+    return Path(config.paths.raw_data).parent / SPLIT_DIRNAME
+
+
+def split_paths_for(config: Config) -> dict[str, Path]:
+    """Lokasi ketiga berkas split untuk sebuah konfigurasi.
+
+    Berkas split ditulis di direktori ``split`` yang sejajar dengan data mentah
+    (``<dir data mentah>/split``), sama seperti data bersih yang ditulis di
+    samping data mentah.
+    """
+    base = split_dir_for(config)
+    return {
+        "train": base / "train" / TRAIN_FILENAME,
+        "validation": base / "validation" / VALIDATION_FILENAME,
+        "test": base / "test" / TEST_FILENAME,
+    }
 
 
 class SplitError(ValueError):
@@ -273,6 +299,58 @@ def _class_distribution(labels: pd.Series) -> dict[str, int]:
     return {str(int(label)): int(count) for label, count in counts.items()}
 
 
+def _format_split_log_entry(summary: dict[str, Any], config: Config) -> str:
+    """Format satu blok Markdown untuk catatan eksekusi split."""
+    distribution = summary["class_distribution"]
+    rows = summary["rows"]
+    ratios = summary["ratios"]
+    lines = [
+        "# Catatan eksekusi split",
+        "",
+        f"- Waktu eksekusi: {summary['executed_at']}",
+        f"- Konfigurasi: `{summary['config_sha256']}`",
+        f"- Sumber: `{summary['source_path']}` "
+        f"({summary['rows_clean']} baris, sha256 `{summary['source_sha256'][:12]}…`)",
+        f"- Seed: {summary['seed']}",
+        f"- Rasio: train {ratios['train']}, validation {ratios['validation']}, "
+        f"test {ratios['test']}",
+        "",
+        "| Himpunan | Baris | Phishing (-1) | Legitimate (1) | Berkas |",
+        "|---|---|---|---|---|",
+    ]
+    for name in _SET_NAMES:
+        dist = distribution[name]
+        lines.append(
+            f"| {name} | {rows[name]} | {dist['-1']} | {dist['1']} | "
+            f"`{summary['paths'][name]}` |"
+        )
+    lines += [
+        "",
+        f"Hash hasil artefak (sha256 split_summary): `{config_sha256(config)}`",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _write_split_note(
+    log_dir: Path, summary: dict[str, Any], config: Config, executed_at: datetime
+) -> Path:
+    """Tulis catatan eksekusi split satu berkas per tanggal (UTC).
+
+    Run pada tanggal yang sama menambah blok baru di akhir berkas; run pada
+    tanggal berikutnya membuat berkas baru ``split-YYYY-MM-DD.md``.
+    """
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"split-{executed_at.date().isoformat()}.md"
+    entry = _format_split_log_entry(summary, config)
+    if log_path.exists():
+        existing = log_path.read_text(encoding="utf-8").rstrip("\n")
+        text = existing + "\n\n---\n\n" + entry
+    else:
+        text = entry
+    log_path.write_text(text, encoding="utf-8")
+    return log_path
+
+
 def run_split(config: Config) -> SplitResult:
     """Jalankan tahap split dan tulis artefak + manifest.
 
@@ -281,7 +359,7 @@ def run_split(config: Config) -> SplitResult:
         SplitError: data bersih tidak valid atau tidak bisa dibagi.
     """
     artifacts_dir = Path(config.paths.artifacts_dir)
-    clean_path = artifacts_dir / CLEAN_DATA_FILENAME
+    clean_path = Path(config.paths.raw_data).parent / CLEAN_DATA_FILENAME
     if not clean_path.is_file():
         raise FileNotFoundError(
             f"Data bersih tidak ditemukan: {clean_path}. "
@@ -312,6 +390,12 @@ def run_split(config: Config) -> SplitResult:
         name: _class_distribution(frame[TARGET_COLUMN])
         for name, frame in frames.items()
     }
+    split_dir = split_dir_for(config)
+    paths = {
+        "train": split_dir / "train" / TRAIN_FILENAME,
+        "validation": split_dir / "validation" / VALIDATION_FILENAME,
+        "test": split_dir / "test" / TEST_FILENAME,
+    }
     summary: dict[str, Any] = {
         "seed": int(config.seed),
         "ratios": ratios,
@@ -320,14 +404,22 @@ def run_split(config: Config) -> SplitResult:
         "class_distribution": class_distribution,
         "source_path": str(clean_path),
         "source_sha256": sha256_file(clean_path),
+        "paths": {name: str(path) for name, path in paths.items()},
         "test_locked": True,
     }
 
-    train_path = write_csv_artifact(artifacts_dir / TRAIN_FILENAME, split.train)
-    validation_path = write_csv_artifact(
-        artifacts_dir / VALIDATION_FILENAME, split.validation
-    )
-    test_path = write_csv_artifact(artifacts_dir / TEST_FILENAME, split.test)
+    train_path = write_csv_artifact(paths["train"], split.train)
+    validation_path = write_csv_artifact(paths["validation"], split.validation)
+    test_path = write_csv_artifact(paths["test"], split.test)
+
+    executed_at = datetime.now(timezone.utc)
+    summary["executed_at"] = executed_at.isoformat(timespec="seconds")
+    summary["config_sha256"] = config_sha256(config)
+    if config.paths.log_dir is not None:
+        log_path = _write_split_note(
+            Path(config.paths.log_dir), summary, config, executed_at
+        )
+        summary["log_path"] = str(log_path)
     summary_path = write_json_artifact(artifacts_dir / SUMMARY_FILENAME, summary)
 
     record_stage(
@@ -362,40 +454,30 @@ def _require_file(path: Path, stage_hint: str) -> Path:
     return path
 
 
-def load_split(artifacts_dir: str | Path) -> SplitData:
+def load_split(config: Config) -> SplitData:
     """Baca ketiga artefak split (train, validation, test)."""
-    artifacts_dir = Path(artifacts_dir)
+    paths = split_paths_for(config)
     return SplitData(
-        train=read_csv_artifact(
-            _require_file(artifacts_dir / TRAIN_FILENAME, "split")
-        ),
-        validation=read_csv_artifact(
-            _require_file(artifacts_dir / VALIDATION_FILENAME, "split")
-        ),
-        test=read_csv_artifact(
-            _require_file(artifacts_dir / TEST_FILENAME, "split")
-        ),
+        train=read_csv_artifact(_require_file(paths["train"], "split")),
+        validation=read_csv_artifact(_require_file(paths["validation"], "split")),
+        test=read_csv_artifact(_require_file(paths["test"], "split")),
     )
 
 
 def load_train_validation(
-    artifacts_dir: str | Path,
+    config: Config,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Baca hanya train dan validation.
 
     Dipakai tahap training agar test tetap terkunci sampai evaluasi akhir.
     """
-    artifacts_dir = Path(artifacts_dir)
-    train = read_csv_artifact(
-        _require_file(artifacts_dir / TRAIN_FILENAME, "split")
-    )
-    validation = read_csv_artifact(
-        _require_file(artifacts_dir / VALIDATION_FILENAME, "split")
-    )
+    paths = split_paths_for(config)
+    train = read_csv_artifact(_require_file(paths["train"], "split"))
+    validation = read_csv_artifact(_require_file(paths["validation"], "split"))
     return train, validation
 
 
-def load_test(artifacts_dir: str | Path) -> pd.DataFrame:
+def load_test(config: Config) -> pd.DataFrame:
     """Baca himpunan test; hanya untuk tahap evaluasi akhir."""
-    path = _require_file(Path(artifacts_dir) / TEST_FILENAME, "split")
+    path = _require_file(split_paths_for(config)["test"], "split")
     return read_csv_artifact(path)

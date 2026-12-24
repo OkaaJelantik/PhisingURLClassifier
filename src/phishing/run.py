@@ -99,6 +99,7 @@ from .split import (
     SUMMARY_FILENAME as SPLIT_SUMMARY_FILENAME,
     SplitResult,
     run_split,
+    split_dir_for,
 )
 from .train import (
     BEST_PARAMS_FILENAME,
@@ -223,22 +224,30 @@ def _check(
 
 
 def _resolve_artifact(
-    artifacts_dir: Path, output_dir: Path, entry_path: str | Path
+    config: Config, entry_path: str | Path
 ) -> Path:
     """Resolusi path entri manifest.
 
-    Artefak tahap dicatat relatif terhadap ``artifacts_dir``; plot evaluasi
-    dapat dicatat relatif terhadap ``output_dir``/direktori kerja atau absolut.
+    Artefak tahap dicatat relatif terhadap direktori kerjanya (misalnya
+    ``dataset/preprocessed.csv`` relatif terhadap akar repo); plot evaluasi
+    dapat dicatat relatif terhadap direktori kerja atau absolut.
     """
+    artifacts_dir = Path(config.paths.artifacts_dir)
+    output_dir = Path(config.paths.output_dir)
     path = Path(entry_path)
     if path.is_absolute():
         return path
-    candidate = artifacts_dir / path
-    if candidate.exists():
-        return candidate
-    plot_candidate = output_dir / path.name
-    if plot_candidate.exists():
-        return plot_candidate
+    for base in (
+        artifacts_dir.parent,
+        Path.cwd(),
+        artifacts_dir,
+        output_dir,
+    ):
+        candidate = base / path
+        if candidate.exists():
+            return candidate
+    if len(path.parts) == 1:
+        return artifacts_dir / path
     return path
 
 
@@ -455,7 +464,7 @@ def run_self_check(
             if not isinstance(item, dict) or "path" not in item:
                 problems.append("entri artefak tanpa path")
                 continue
-            path = _resolve_artifact(artifacts_dir, output_dir, item["path"])
+            path = _resolve_artifact(config, item["path"])
             recorded_paths.add(path.resolve())
             if not path.is_file():
                 problems.append(f"{item['path']}: berkas tidak ada")
@@ -475,6 +484,19 @@ def run_self_check(
         expected: list[Path] = [
             artifacts_dir / name for name in REQUIRED_ARTIFACTS[stage]
         ]
+        if stage == "preprocess":
+            expected = [Path(config.paths.raw_data).parent / CLEAN_DATA_FILENAME]
+            expected.append(artifacts_dir / PREPROCESS_SUMMARY_FILENAME)
+        elif stage == "split":
+            expected = [
+                split_dir_for(config) / sub / name
+                for sub, name in (
+                    ("train", TRAIN_FILENAME),
+                    ("validation", VALIDATION_FILENAME),
+                    ("test", TEST_FILENAME),
+                )
+            ]
+            expected.append(artifacts_dir / SPLIT_SUMMARY_FILENAME)
         if stage == "evaluate":
             expected.extend(output_dir / name for name in EVALUATE_PLOTS)
         for path in expected:
@@ -883,7 +905,7 @@ def run_self_check(
         split_summary = read_json_artifact(
             artifacts_dir / SPLIT_SUMMARY_FILENAME
         )
-        clean_path = artifacts_dir / CLEAN_DATA_FILENAME
+        clean_path = Path(config.paths.raw_data).parent / CLEAN_DATA_FILENAME
         if not clean_path.is_file():
             provenance_problems.append(f"data bersih tidak ada: {clean_path}")
         elif split_summary.get("source_sha256") != sha256_file(clean_path):

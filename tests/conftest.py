@@ -100,12 +100,14 @@ def write_config(
     artifacts_dir: Path,
     output_dir: Path | None = None,
     samples_csv: Path | None = None,
+    log_dir: Path | None = None,
     seed: int = 42,
     extra: str = "",
 ) -> Path:
     """Tulis konfigurasi TOML kecil untuk fixture tes."""
     output_dir = output_dir or (path.parent / "output")
     samples_csv = samples_csv or (path.parent / "profiles.csv")
+    log_line = f'log_dir = "{log_dir.as_posix()}"\n' if log_dir is not None else ""
     text = f"""seed = {seed}
 
 [paths]
@@ -113,7 +115,7 @@ raw_data = "{raw_data.as_posix()}"
 artifacts_dir = "{artifacts_dir.as_posix()}"
 output_dir = "{output_dir.as_posix()}"
 samples_csv = "{samples_csv.as_posix()}"
-
+{log_line}
 [split]
 train = 0.70
 validation = 0.15

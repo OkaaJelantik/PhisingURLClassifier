@@ -17,6 +17,7 @@ def test_repository_config_has_required_parameters() -> None:
 
     assert config.seed == 42
     assert config.paths.raw_data == Path("dataset/phishing.csv")
+    assert config.paths.log_dir == Path("artifacts/log")
     assert config.paths.artifacts_dir == Path("artifacts")
     assert config.paths.output_dir == Path("output")
     assert config.paths.samples_csv == Path("samples/profiles.csv")

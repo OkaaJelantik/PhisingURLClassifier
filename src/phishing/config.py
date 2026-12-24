@@ -35,6 +35,7 @@ class PathsConfig:
     artifacts_dir: Path
     output_dir: Path
     samples_csv: Path
+    log_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,10 @@ def _parse_config(raw: dict[str, Any], source_path: Path) -> Config:
     artifacts_dir = _require_str(paths_table, "artifacts_dir", "paths", errors)
     output_dir = _require_str(paths_table, "output_dir", "paths", errors)
     samples_csv = _require_str(paths_table, "samples_csv", "paths", errors)
+    log_dir = paths_table.get("log_dir")
+    if log_dir is not None and (not isinstance(log_dir, str) or not log_dir.strip()):
+        errors.append("'paths.log_dir' harus berupa string tidak kosong")
+        log_dir = None
 
     split_table = raw.get("split")
     if not isinstance(split_table, dict):
@@ -219,6 +224,7 @@ def _parse_config(raw: dict[str, Any], source_path: Path) -> Config:
             artifacts_dir=Path(artifacts_dir),
             output_dir=Path(output_dir),
             samples_csv=Path(samples_csv),
+            log_dir=Path(log_dir) if log_dir is not None else None,
         ),
         split=SplitConfig(
             train=float(split_table["train"]),

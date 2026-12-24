@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 from phishing.artifacts import read_json_artifact, sha256_file
+from phishing.preprocess import CLEAN_DATA_FILENAME
 from conftest import make_clean_frame, write_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +45,7 @@ def test_cli_preprocess_forms_artifacts_and_manifest(
     assert completed.returncode == 0, completed.stderr
     assert "preprocessing selesai" in completed.stdout.lower()
 
-    clean_path = artifacts_dir / "preprocessed.csv"
+    clean_path = raw_csv.parent / "preprocessed.csv"
     summary_path = artifacts_dir / "preprocess_summary.json"
     manifest_path = artifacts_dir / "manifest.json"
     assert clean_path.is_file()
@@ -70,7 +71,7 @@ def test_cli_preprocess_forms_artifacts_and_manifest(
         entry["path"]: entry["sha256"]
         for entry in manifest["stages"]["preprocess"]["artifacts"]
     }
-    assert entries["preprocessed.csv"] == sha256_file(clean_path)
+    assert entries[str(clean_path)] == sha256_file(clean_path)
     assert entries["preprocess_summary.json"] == sha256_file(summary_path)
 
 
@@ -83,7 +84,7 @@ def test_cli_accepts_config_after_subcommand(tmp_path: Path, raw_csv: Path) -> N
         ["preprocess", "--config", str(config_path)], cwd=tmp_path
     )
     assert completed.returncode == 0, completed.stderr
-    assert (artifacts_dir / "preprocessed.csv").is_file()
+    assert (raw_csv.parent / "preprocessed.csv").is_file()
 
 
 def test_cli_rejects_invalid_schema_with_nonzero_exit(
@@ -105,7 +106,7 @@ def test_cli_rejects_invalid_schema_with_nonzero_exit(
     assert completed.returncode != 0
     assert "UsingIP" in completed.stderr
     assert "domain fitur" in completed.stderr
-    assert not (artifacts_dir / "preprocessed.csv").exists()
+    assert not (raw_csv.parent / "preprocessed.csv").exists()
 
 
 def test_cli_rejects_invalid_config_with_nonzero_exit(
@@ -145,9 +146,10 @@ def test_cli_split_after_preprocess_forms_artifacts_and_manifest(
     assert "split selesai" in completed.stdout.lower()
     assert "test terkunci" in completed.stdout.lower()
 
-    train_path = artifacts_dir / "train.csv"
-    validation_path = artifacts_dir / "validation.csv"
-    test_path = artifacts_dir / "test.csv"
+    split_dir = raw_path.parent / "split"
+    train_path = split_dir / "train" / "train.csv"
+    validation_path = split_dir / "validation" / "validation.csv"
+    test_path = split_dir / "test" / "test.csv"
     summary_path = artifacts_dir / "split_summary.json"
     for path in (train_path, validation_path, test_path, summary_path):
         assert path.is_file()
@@ -181,13 +183,14 @@ def test_cli_split_after_preprocess_forms_artifacts_and_manifest(
     fingerprints = {
         entry["path"]: entry["sha256"] for entry in split_stage["artifacts"]
     }
-    for filename, path in (
-        ("train.csv", train_path),
-        ("validation.csv", validation_path),
-        ("test.csv", test_path),
-        ("split_summary.json", summary_path),
-    ):
-        assert fingerprints[filename] == sha256_file(path)
+    for path, expected_sha in fingerprints.items():
+        if not Path(path).is_absolute():
+            path = artifacts_dir / path
+        assert Path(path).is_file(), path
+    assert fingerprints[str(train_path)] == sha256_file(train_path)
+    assert fingerprints[str(validation_path)] == sha256_file(validation_path)
+    assert fingerprints[str(test_path)] == sha256_file(test_path)
+    assert fingerprints["split_summary.json"] == sha256_file(summary_path)
 
 
 def test_cli_split_is_deterministic_across_runs(tmp_path: Path) -> None:
@@ -202,18 +205,18 @@ def test_cli_split_is_deterministic_across_runs(tmp_path: Path) -> None:
         ["--config", str(config_path), "preprocess"], cwd=tmp_path
     ).returncode == 0
 
+    split_dir = raw_path.parent / "split"
+    paths = {
+        "train": split_dir / "train" / "train.csv",
+        "validation": split_dir / "validation" / "validation.csv",
+        "test": split_dir / "test" / "test.csv",
+    }
     first = run_cli(["--config", str(config_path), "split"], cwd=tmp_path)
     assert first.returncode == 0, first.stderr
-    hashes = {
-        name: sha256_file(artifacts_dir / name)
-        for name in ("train.csv", "validation.csv", "test.csv")
-    }
+    hashes = {name: sha256_file(path) for name, path in paths.items()}
     second = run_cli(["--config", str(config_path), "split"], cwd=tmp_path)
     assert second.returncode == 0, second.stderr
-    assert {
-        name: sha256_file(artifacts_dir / name)
-        for name in ("train.csv", "validation.csv", "test.csv")
-    } == hashes
+    assert {name: sha256_file(path) for name, path in paths.items()} == hashes
 
 
 def test_cli_split_without_preprocess_fails_cleanly(tmp_path: Path) -> None:

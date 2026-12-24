@@ -57,6 +57,7 @@ def write_train_config(
     cv_folds: int = 2,
     rf_grid: dict[str, list[object]] = RF_GRID,
     svm_grid: dict[str, list[object]] = SVM_GRID,
+    log_dir: Path | None = None,
 ) -> Path:
     """Tulis konfigurasi TOML kecil dengan grid dan fold khusus tes."""
     base = path.parent
@@ -67,6 +68,7 @@ raw_data = "{(base / "raw.csv").as_posix()}"
 artifacts_dir = "{artifacts_dir.as_posix()}"
 output_dir = "{(base / "output").as_posix()}"
 samples_csv = "{(base / "profiles.csv").as_posix()}"
+log_dir = "{(log_dir if log_dir is not None else base / "log").as_posix()}"
 
 [split]
 train = 0.70
@@ -106,13 +108,19 @@ def prepare_artifacts(
         test_ratio=0.15,
         seed=42,
     )
-    split.train.to_csv(artifacts_dir / "train.csv", index=False)
-    split.validation.to_csv(artifacts_dir / "validation.csv", index=False)
+    split_dir = tmp_path / "split"
+    for name, frame in (
+        ("train", split.train),
+        ("validation", split.validation),
+    ):
+        (split_dir / name).mkdir(parents=True, exist_ok=True)
+        frame.to_csv(split_dir / name / f"{name}.csv", index=False)
     if with_test:
+        (split_dir / "test").mkdir(parents=True, exist_ok=True)
         if test_content is None:
-            split.test.to_csv(artifacts_dir / "test.csv", index=False)
+            split.test.to_csv(split_dir / "test" / "test.csv", index=False)
         else:
-            (artifacts_dir / "test.csv").write_text(
+            (split_dir / "test" / "test.csv").write_text(
                 test_content, encoding="utf-8"
             )
     config_path = write_train_config(
@@ -166,7 +174,7 @@ def test_run_train_writes_loadable_artifacts_and_selection(tmp_path: Path) -> No
     assert summary["rows"]["validation"] == 39
     assert summary["rows"]["train_validation"] == 221
 
-    validation = pd.read_csv(artifacts_dir / "validation.csv")
+    validation = pd.read_csv(tmp_path / "split" / "validation" / "validation.csv")
     features = validation[list(FEATURE_COLUMNS)]
     selected = load_selected_model(artifacts_dir)
     predictions = selected.predict(features)
@@ -194,6 +202,16 @@ def test_run_train_writes_loadable_artifacts_and_selection(tmp_path: Path) -> No
     svm_params = best["candidates"][CANDIDATE_SVM]
     assert svm_params["classifier__C"] in SVM_GRID["C"]
     assert svm_params["classifier__gamma"] in SVM_GRID["gamma"]
+
+    log_path = Path(summary["log_path"])
+    assert log_path.is_file()
+    assert log_path.parent == tmp_path / "log"
+    assert log_path.name.startswith("train-")
+    log_text = log_path.read_text(encoding="utf-8")
+    assert "Catatan eksekusi training" in log_text
+    assert result.selected_model in log_text
+    assert "F1 phishing" in log_text
+    assert "validation" in log_text
 
     manifest = read_json_artifact(artifacts_dir / "manifest.json")
     assert "train" in manifest["stages"]
@@ -238,7 +256,7 @@ def test_select_candidate_uses_f1_then_accuracy() -> None:
 
 def test_train_succeeds_without_test_artifact(tmp_path: Path) -> None:
     config, artifacts_dir = prepare_artifacts(tmp_path, with_test=False)
-    assert not (artifacts_dir / "test.csv").exists()
+    assert not (tmp_path / "split" / "test" / "test.csv").exists()
 
     result = run_train(config)
 
@@ -251,7 +269,7 @@ def test_train_succeeds_without_test_artifact(tmp_path: Path) -> None:
         SUMMARY_FILENAME,
     ):
         assert (artifacts_dir / filename).is_file()
-    assert not (artifacts_dir / "test.csv").exists()
+    assert not (tmp_path / "split" / "test" / "test.csv").exists()
 
 
 def test_train_never_reads_test(

@@ -9,6 +9,7 @@ raw_data = "dataset/phishing.csv"
 artifacts_dir = "artifacts"
 output_dir = "output"
 samples_csv = "samples/profiles.csv"
+log_dir = "artifacts/log"
 
 [split]
 train = 0.70

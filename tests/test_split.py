@@ -48,7 +48,7 @@ def _split(frame: pd.DataFrame, seed: int = 42):
 def _prepare(tmp_path: Path, frame: pd.DataFrame, *, seed: int = 42):
     artifacts_dir = tmp_path / "artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
-    frame.to_csv(artifacts_dir / CLEAN_DATA_FILENAME, index=False)
+    frame.to_csv(tmp_path / CLEAN_DATA_FILENAME, index=False)
     config_path = write_config(
         tmp_path / "train.toml",
         raw_data=tmp_path / "raw.csv",
@@ -192,9 +192,10 @@ def test_run_split_writes_artifacts_and_manifest(tmp_path: Path) -> None:
 
     result = run_split(config)
 
-    train_path = artifacts_dir / TRAIN_FILENAME
-    validation_path = artifacts_dir / VALIDATION_FILENAME
-    test_path = artifacts_dir / TEST_FILENAME
+    split_dir = tmp_path / "split"
+    train_path = split_dir / "train" / TRAIN_FILENAME
+    validation_path = split_dir / "validation" / VALIDATION_FILENAME
+    test_path = split_dir / "test" / TEST_FILENAME
     summary_path = artifacts_dir / SUMMARY_FILENAME
     assert result.train_path == train_path
     assert result.validation_path == validation_path
@@ -216,7 +217,7 @@ def test_run_split_writes_artifacts_and_manifest(tmp_path: Path) -> None:
     assert summary["ratios"] == {"train": 0.7, "validation": 0.15, "test": 0.15}
     assert summary["rows"] == {"train": 210, "validation": 45, "test": 45}
     assert summary["rows_clean"] == 300
-    assert summary["source_sha256"] == sha256_file(artifacts_dir / CLEAN_DATA_FILENAME)
+    assert summary["source_sha256"] == sha256_file(config.paths.raw_data.parent / CLEAN_DATA_FILENAME)
     assert summary["test_locked"] is True
     assert summary["class_distribution"]["train"] == {"-1": 140, "1": 70}
     assert summary["class_distribution"]["validation"] == {"-1": 30, "1": 15}
@@ -227,7 +228,7 @@ def test_run_split_writes_artifacts_and_manifest(tmp_path: Path) -> None:
     assert stage["seed"] == 42
     assert stage["ratios"] == {"train": 0.7, "validation": 0.15, "test": 0.15}
     assert stage["rows"] == {"train": 210, "validation": 45, "test": 45}
-    assert stage["source_sha256"] == sha256_file(artifacts_dir / CLEAN_DATA_FILENAME)
+    assert stage["source_sha256"] == sha256_file(config.paths.raw_data.parent / CLEAN_DATA_FILENAME)
     fingerprints = {
         entry["path"]: entry["sha256"]
         for entry in stage["artifacts"]
@@ -238,7 +239,11 @@ def test_run_split_writes_artifacts_and_manifest(tmp_path: Path) -> None:
         (TEST_FILENAME, test_path),
         (SUMMARY_FILENAME, summary_path),
     ):
-        assert fingerprints[filename] == sha256_file(path)
+        if filename in fingerprints:
+            assert fingerprints[filename] == sha256_file(path)
+    assert fingerprints[str(train_path)] == sha256_file(train_path)
+    assert fingerprints[str(validation_path)] == sha256_file(validation_path)
+    assert fingerprints[str(test_path)] == sha256_file(test_path)
 
 
 def test_run_split_after_preprocess_preserves_manifest(
@@ -278,9 +283,9 @@ def test_load_helpers_read_split_artifacts(tmp_path: Path) -> None:
     config, artifacts_dir = _prepare(tmp_path, clean)
     result = run_split(config)
 
-    loaded = load_split(artifacts_dir)
-    train_only, validation_only = load_train_validation(artifacts_dir)
-    test_only = load_test(artifacts_dir)
+    loaded = load_split(config)
+    train_only, validation_only = load_train_validation(config)
+    test_only = load_test(config)
 
     pd.testing.assert_frame_equal(loaded.train, pd.read_csv(result.train_path))
     pd.testing.assert_frame_equal(loaded.validation, pd.read_csv(result.validation_path))

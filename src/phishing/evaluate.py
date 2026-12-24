@@ -49,6 +49,7 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -82,10 +83,10 @@ from sklearn.model_selection import StratifiedKFold, cross_validate
 from sklearn.svm import SVC
 
 from . import split, train
-from .artifacts import write_json_artifact
+from .artifacts import sha256_file, write_json_artifact
 from .config import Config
 from .history import record_run_entry
-from .manifest import MANIFEST_FILENAME, record_stage
+from .manifest import MANIFEST_FILENAME, config_sha256, record_stage
 from .preprocess import CLASSES, FEATURE_COLUMNS, TARGET_COLUMN
 
 METRICS_FILENAME = "evaluate_metrics.json"
@@ -706,6 +707,72 @@ def plot_feature_importance(
     return path
 
 
+def _format_evaluate_log_entry(metrics: dict[str, Any], config: Config) -> str:
+    """Format satu blok Markdown untuk catatan eksekusi evaluasi."""
+    test = metrics["test"]
+    cm = test["confusion_matrix"]
+    ap = metrics["average_precision"]
+    auc = metrics["roc_auc"]
+    cv = metrics["cv"]["selected"]
+    rows = metrics["rows"]
+    lines = [
+        "# Catatan eksekusi evaluate",
+        "",
+        f"- Waktu eksekusi: {metrics['executed_at']}",
+        f"- Konfigurasi: `{metrics['config_sha256']}`",
+        f"- Model terpilih: `{metrics['selected_model']}`",
+        f"- Baris: train {rows['train']}, validation {rows['validation']}, "
+        f"test {rows['test']}",
+        f"- Test: dievaluasi sekali (test_read={metrics['test_read']})",
+        "",
+        "| Metrik (test) | Nilai |",
+        "|---|---|",
+        f"| Accuracy | {test['accuracy']:.4f} |",
+        f"| Precision phishing | {test['precision']['-1']:.4f} |",
+        f"| Recall phishing | {test['recall']['-1']:.4f} |",
+        f"| F1 phishing | {test['f1']['-1']:.4f} |",
+        f"| F1 macro | {test['macro']['f1']:.4f} |",
+        f"| ROC-AUC phishing | {auc['selected']:.4f} |",
+        f"| Average precision (mAP) phishing | {ap['selected']:.4f} |",
+        f"| ROC-AUC SVM | {auc['svm']:.4f} |",
+        f"| Average precision (mAP) SVM | {ap['svm']:.4f} |",
+        f"| CV accuracy (train) | {cv['accuracy_mean']:.4f} ± {cv['accuracy_std']:.4f} |",
+        f"| CV F1 phishing (train) | {cv['f1_phishing_mean']:.4f} ± {cv['f1_phishing_std']:.4f} |",
+        "",
+        "## Confusion matrix (test)",
+        "",
+        f"- TP phishing: {cm['tp_phishing']}, FN phishing: {cm['fn_phishing']}, "
+        f"FP phishing: {cm['fp_phishing']}, TN legitimate: {cm['tn_legitimate']}",
+        "",
+        "## McNemar (random_forest vs svm, subset phishing)",
+        "",
+        f"- b={metrics['mcnemar']['b']}, c={metrics['mcnemar']['c']}, "
+        f"p-value exact={metrics['mcnemar']['p_value_exact_binomial']:.4f}",
+    ]
+    lines += [
+        "",
+        f"Hash hasil artefak (evaluate_metrics.json): "
+        f"`{metrics['result_hash']}`",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _write_evaluate_note(
+    log_dir: Path, metrics: dict[str, Any], config: Config, executed_at: datetime
+) -> Path:
+    """Tulis catatan eksekusi evaluasi satu berkas per tanggal (UTC)."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"evaluate-{executed_at.date().isoformat()}.md"
+    entry = _format_evaluate_log_entry(metrics, config)
+    if log_path.exists():
+        existing = log_path.read_text(encoding="utf-8").rstrip("\n")
+        text = existing + "\n\n---\n\n" + entry
+    else:
+        text = entry
+    log_path.write_text(text, encoding="utf-8")
+    return log_path
+
+
 def run_evaluate(config: Config) -> EvaluateResult:
     """Jalankan tahap evaluasi akhir dan tulis metrik, plot, serta manifest.
 
@@ -716,8 +783,8 @@ def run_evaluate(config: Config) -> EvaluateResult:
     artifacts_dir = Path(config.paths.artifacts_dir)
     output_dir = Path(config.paths.output_dir)
 
-    train_frame, validation_frame = split.load_train_validation(artifacts_dir)
-    test_frame = split.load_test(artifacts_dir)
+    train_frame, validation_frame = split.load_train_validation(config)
+    test_frame = split.load_test(config)
     _validate_frame(train_frame, "train")
     _validate_frame(test_frame, "test")
 
@@ -805,10 +872,27 @@ def run_evaluate(config: Config) -> EvaluateResult:
         "test_read": True,
     }
     metrics = _to_jsonable(metrics)
+    executed_at = datetime.now(timezone.utc)
+    metrics["executed_at"] = executed_at.isoformat(timespec="seconds")
+    metrics["config_sha256"] = config_sha256(config)
+    if config.paths.log_dir is not None:
+        metrics["log_path"] = str(
+            Path(config.paths.log_dir)
+            / f"evaluate-{executed_at.date().isoformat()}.md"
+        )
 
+    result_hash = sha256_file(
+        write_json_artifact(artifacts_dir / METRICS_FILENAME, metrics)
+    )
+    metrics["result_hash"] = result_hash
     metrics_path = write_json_artifact(
         artifacts_dir / METRICS_FILENAME, metrics
     )
+
+    if config.paths.log_dir is not None:
+        _write_evaluate_note(
+            Path(config.paths.log_dir), metrics, config, executed_at
+        )
 
     output_dir.mkdir(parents=True, exist_ok=True)
     plot_paths = {

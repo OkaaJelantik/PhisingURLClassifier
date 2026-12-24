@@ -141,12 +141,15 @@ def prepare(
         include_class=include_class,
     )
     if test_content is not None:
-        (artifacts_dir / "test.csv").write_text(test_content, encoding="utf-8")
+        test_dir = tmp_path / "split" / "test"
+        test_dir.mkdir(parents=True, exist_ok=True)
+        (test_dir / "test.csv").write_text(test_content, encoding="utf-8")
     config_path = write_config(
         tmp_path / "train.toml",
         raw_data=tmp_path / "raw-data-tidak-dipakai.csv",
         artifacts_dir=artifacts_dir,
         samples_csv=profiles_path,
+        log_dir=tmp_path / "log",
     )
     return load_config(config_path), artifacts_dir, profiles_path
 
@@ -166,7 +169,7 @@ def test_predict_writes_artifacts_labels_and_manifest(tmp_path: Path) -> None:
         result.manifest_path,
     ):
         assert path.is_file()
-    assert not (artifacts_dir / "test.csv").exists()
+    assert not (tmp_path / "split" / "test" / "test.csv").exists()
     assert sha256_file(profiles_path) == input_hash
 
     predictions = pd.read_csv(result.predictions_path)
@@ -237,6 +240,20 @@ def test_predict_writes_artifacts_labels_and_manifest(tmp_path: Path) -> None:
         assert summary_scores[row.profile] == pytest.approx(
             row.phishing_score
         )
+
+    log_path = Path(summary["log_path"])
+    assert log_path.parent == tmp_path / "log"
+    assert log_path.name.startswith("predict-")
+    assert log_path.suffix == ".md"
+    log_text = log_path.read_text(encoding="utf-8")
+    assert "# Catatan eksekusi prediksi" in log_text
+    assert summary["model_name"] in log_text
+    for entry in summary["predictions"]:
+        assert entry["profile"] in log_text
+    assert summary["result_hash"] in log_text
+    assert summary["result_hash"] != sha256_file(result.summary_path)
+    assert isinstance(summary["result_hash"], str)
+    assert len(summary["result_hash"]) == 64
 
     manifest = read_json_artifact(result.manifest_path)
     assert "predict" in manifest["stages"]
@@ -342,7 +359,7 @@ def test_predict_never_reads_test_artifact(
     assert result.summary["test_read"] is False
     assert "test.csv" not in read_names
     assert read_names == ["profiles.csv"]
-    assert sha256_file(artifacts_dir / "test.csv")
+    assert sha256_file(tmp_path / "split" / "test" / "test.csv")
 
 
 def test_predict_svm_score_is_unit_range_and_label_consistent(

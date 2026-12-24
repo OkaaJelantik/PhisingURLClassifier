@@ -114,7 +114,7 @@ def test_run_preprocess_writes_artifacts_manifest_and_keeps_raw(
     raw_hash_after = sha256_file(raw_csv)
     assert raw_hash_before == raw_hash_after
 
-    assert result.clean_data_path == artifacts_dir / CLEAN_DATA_FILENAME
+    assert result.clean_data_path == raw_csv.parent / CLEAN_DATA_FILENAME
     assert result.summary_path == artifacts_dir / SUMMARY_FILENAME
     assert result.manifest_path == artifacts_dir / "manifest.json"
     assert result.clean_data_path.is_file()
@@ -139,7 +139,7 @@ def test_run_preprocess_writes_artifacts_manifest_and_keeps_raw(
         entry["path"]: entry["sha256"]
         for entry in manifest["stages"]["preprocess"]["artifacts"]
     }
-    assert fingerprints[CLEAN_DATA_FILENAME] == hashlib.sha256(
+    assert fingerprints[str(result.clean_data_path)] == hashlib.sha256(
         result.clean_data_path.read_bytes()
     ).hexdigest()
     assert fingerprints[SUMMARY_FILENAME] == hashlib.sha256(

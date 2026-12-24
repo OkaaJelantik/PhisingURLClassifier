@@ -27,6 +27,10 @@ Artefak yang ditulis (semua di ``artifacts_dir``):
 * ``best_params.json`` — parameter terbaik per kandidat + model terpilih.
 * ``train_summary.json`` — ringkasan tuning, metrik validation, jumlah baris,
   dan penanda bahwa test tidak dibaca.
+* ``<log_dir>/train-YYYY-MM-DD.md`` (bila ``paths.log_dir`` diisi) — catatan
+  eksekusi training untuk presentasi: waktu, seed, jumlah baris, parameter
+  terbaik, metrik CV dan validation tiap kandidat, serta model terpilih. Run
+  pada tanggal yang sama menambah blok baru di akhir berkas.
 
 Entri tahap ``train`` juga ditambahkan ke ``artifacts/manifest.json``.
 
@@ -50,6 +54,7 @@ from __future__ import annotations
 import os
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -70,9 +75,9 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
-from .artifacts import read_json_artifact, write_json_artifact
+from .artifacts import read_json_artifact, sha256_file, write_json_artifact
 from .config import Config
-from .manifest import MANIFEST_FILENAME, record_stage
+from .manifest import MANIFEST_FILENAME, config_sha256, record_stage
 from .preprocess import CLASSES, FEATURE_COLUMNS, TARGET_COLUMN
 from .split import load_train_validation
 
@@ -397,6 +402,64 @@ def _class_distribution(frame: pd.DataFrame) -> dict[str, int]:
     return {str(int(label)): int(count) for label, count in counts.items()}
 
 
+def _format_train_log_entry(summary: dict[str, Any], config: Config) -> str:
+    """Format satu blok Markdown untuk catatan eksekusi training."""
+    rows = summary["rows"]
+    selection = summary["selection"]
+    lines = [
+        "# Catatan eksekusi training",
+        "",
+        f"- Waktu eksekusi: {summary['executed_at']}",
+        f"- Konfigurasi: `{summary['config_sha256']}`",
+        f"- Seed: {summary['seed']}, cv_folds: {summary['cv_folds']}",
+        f"- Baris: train {rows['train']}, validation {rows['validation']}, "
+        f"train+validation {rows['train_validation']}",
+        f"- Model terpilih: `{summary['selected_model']}` "
+        f"(metrik {selection['metric']}, tie-break {selection['tie_break']})",
+        f"- Test: terkunci (test_read={summary['test_read']})",
+        "",
+        "| Kandidat | Grid | F1 phishing CV | Accuracy CV | F1 phishing val | "
+        "Accuracy val | Precision/Recall val | Parameter terbaik |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for name in CANDIDATE_ORDER:
+        model = summary["models"][name]
+        cv = model["cv"] or {}
+        val = model["validation"]
+        cv_f1 = f"{cv['f1_phishing']:.4f} ± {cv['f1_phishing_std']:.4f}" if cv else "-"
+        cv_acc = f"{cv['accuracy']:.4f} ± {cv['accuracy_std']:.4f}" if cv else "-"
+        params = (
+            ", ".join(f"{key}={value}" for key, value in model["best_params"].items())
+            or "-"
+        )
+        lines.append(
+            f"| {name} | {model['grid_size'] if model['grid_size'] is not None else '-'} | "
+            f"{cv_f1} | {cv_acc} | {val['f1_phishing']:.4f} | {val['accuracy']:.4f} | "
+            f"{val['precision_phishing']:.4f} / {val['recall_phishing']:.4f} | {params} |"
+        )
+    lines += [
+        "",
+        f"Hash hasil artefak (model_selected.pkl): `{summary['result_hash']}`",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _write_train_note(
+    log_dir: Path, summary: dict[str, Any], config: Config, executed_at: datetime
+) -> Path:
+    """Tulis catatan eksekusi training satu berkas per tanggal (UTC)."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"train-{executed_at.date().isoformat()}.md"
+    entry = _format_train_log_entry(summary, config)
+    if log_path.exists():
+        existing = log_path.read_text(encoding="utf-8").rstrip("\n")
+        text = existing + "\n\n---\n\n" + entry
+    else:
+        text = entry
+    log_path.write_text(text, encoding="utf-8")
+    return log_path
+
+
 def run_train(config: Config) -> TrainResult:
     """Jalankan tahap training, tulis artefak model + ringkasan, perbarui manifest.
 
@@ -405,7 +468,7 @@ def run_train(config: Config) -> TrainResult:
         TrainError: data tidak memenuhi kontrak training.
     """
     artifacts_dir = Path(config.paths.artifacts_dir)
-    train_frame, validation_frame = load_train_validation(artifacts_dir)
+    train_frame, validation_frame = load_train_validation(config)
     _validate_training_frame(train_frame, "train")
     _validate_training_frame(validation_frame, "validation")
 
@@ -533,6 +596,15 @@ def run_train(config: Config) -> TrainResult:
             "best_params": BEST_PARAMS_FILENAME,
         },
     }
+    executed_at = datetime.now(timezone.utc)
+    summary["executed_at"] = executed_at.isoformat(timespec="seconds")
+    summary["config_sha256"] = config_sha256(config)
+    summary["result_hash"] = sha256_file(selected_model_path)
+    if config.paths.log_dir is not None:
+        log_path = _write_train_note(
+            Path(config.paths.log_dir), summary, config, executed_at
+        )
+        summary["log_path"] = str(log_path)
     summary_path = write_json_artifact(
         artifacts_dir / SUMMARY_FILENAME, summary
     )

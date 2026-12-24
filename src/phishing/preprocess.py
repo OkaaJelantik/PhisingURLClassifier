@@ -8,14 +8,17 @@ Aturan (ADR 0001):
 * Label data bersih adalah suara terbanyak pada pola tersebut.
 * Pola yang suaranya seri dibuang dan jumlahnya dicatat.
 
-Artefak yang ditulis: ``artifacts/preprocessed.csv`` (data bersih) dan
-``artifacts/preprocess_summary.json`` (ringkasan), lalu entri tahap
-``preprocess`` ditambahkan ke ``artifacts/manifest.json``.
+Artefak yang ditulis: ``preprocessed.csv`` di direktori data mentah (data
+bersih; default ``dataset/preprocessed.csv``) dan ``artifacts/preprocess_summary.json``
+(ringkasan), lalu entri tahap ``preprocess`` ditambahkan ke
+``artifacts/manifest.json``.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +27,7 @@ import pandas as pd
 
 from .artifacts import sha256_file, write_csv_artifact, write_json_artifact
 from .config import Config
-from .manifest import MANIFEST_FILENAME, record_stage
+from .manifest import MANIFEST_FILENAME, config_sha256, record_stage
 
 INDEX_COLUMN = "Index"
 TARGET_COLUMN = "class"
@@ -68,6 +71,59 @@ ALLOWED_COLUMNS: tuple[str, ...] = REQUIRED_COLUMNS + (INDEX_COLUMN,)
 
 CLEAN_DATA_FILENAME = "preprocessed.csv"
 SUMMARY_FILENAME = "preprocess_summary.json"
+
+
+def _format_log_entry(summary: dict[str, Any]) -> str:
+    """Format satu blok Markdown untuk catatan eksekusi preprocess."""
+    distribution = summary["class_distribution"]
+    columns = [
+        ("Baris mentah", summary["rows_raw"]),
+        ("Pola fitur unik", summary["patterns_raw"]),
+        ("Baris duplikat", summary["duplicate_rows"]),
+        ("Pola konflik", summary["conflict_patterns"]),
+        ("Pola seri", summary["tie_patterns"]),
+        ("Baris bersih", summary["rows_clean"]),
+        ("Phishing (-1)", distribution["-1"]),
+        ("Legitimate (1)", distribution["1"]),
+        ("SHA-256 data mentah", f"`{summary['raw_data_sha256']}`"),
+    ]
+    lines = [
+        "# Catatan eksekusi preprocess",
+        "",
+        f"- Waktu eksekusi: {summary['executed_at']}",
+        f"- Konfigurasi: `{summary['config_sha256']}`",
+        "",
+        "| Ukuran | Nilai |",
+        "|---|---|",
+    ]
+    lines += [f"| {label} | {value} |" for label, value in columns]
+    if summary.get("result_hash"):
+        lines += [
+            "",
+            f"Hash hasil artefak (preprocessed.csv): `{summary['result_hash']}`",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def _write_preprocess_note(
+    log_dir: Path, summary: dict[str, Any], executed_at: datetime
+) -> Path:
+    """Tulis catatan eksekusi preprocess satu berkas per tanggal (UTC).
+
+    Run pada tanggal yang sama menambah blok baru di akhir berkas; run pada
+    tanggal berikutnya membuat berkas baru sehingga tidak ada berkas monolitik.
+    """
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"preprocess-{executed_at.date().isoformat()}.md"
+    entry = _format_log_entry(summary)
+    if log_path.exists():
+        existing = log_path.read_text(encoding="utf-8").rstrip("\n")
+        # Pisahkan blok lama dan baru dengan garis horizontal.
+        text = existing + "\n\n---\n\n" + entry
+    else:
+        text = entry
+    log_path.write_text(text, encoding="utf-8")
+    return log_path
 
 
 class SchemaError(ValueError):
@@ -209,6 +265,10 @@ def dedupe_patterns(frame: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
 def run_preprocess(config: Config) -> PreprocessResult:
     """Jalankan tahap preprocessing dan tulis artefak + manifest.
 
+    Data bersih ditulis di samping data mentah (direktori ``raw_data`` sebagai
+    ``preprocessed.csv``); ringkasan, log, dan manifest tetap di
+    ``artifacts_dir``.
+
     Raises:
         FileNotFoundError: berkas data mentah tidak ditemukan.
         SchemaError: skema data mentah tidak valid.
@@ -236,19 +296,28 @@ def run_preprocess(config: Config) -> PreprocessResult:
     summary["raw_data_sha256"] = raw_sha256_before
 
     artifacts_dir = Path(config.paths.artifacts_dir)
-    clean_path = artifacts_dir / CLEAN_DATA_FILENAME
+    clean_data_path = Path(config.paths.raw_data).parent / CLEAN_DATA_FILENAME
     summary_path = artifacts_dir / SUMMARY_FILENAME
-    write_csv_artifact(clean_path, clean)
+    write_csv_artifact(clean_data_path, clean)
+    executed_at = datetime.now(timezone.utc)
+    summary["executed_at"] = executed_at.isoformat(timespec="seconds")
+    summary["result_hash"] = sha256_file(clean_data_path)
+    summary["config_sha256"] = config_sha256(config)
     write_json_artifact(summary_path, summary)
+
+    if config.paths.log_dir is not None:
+        log_path = _write_preprocess_note(Path(config.paths.log_dir), summary, executed_at)
+        summary["log_path"] = str(log_path)
+        write_json_artifact(summary_path, summary)
 
     record_stage(
         artifacts_dir,
         stage="preprocess",
         config=config,
-        artifact_paths=[clean_path, summary_path],
+        artifact_paths=[clean_data_path, summary_path],
     )
     return PreprocessResult(
-        clean_data_path=clean_path,
+        clean_data_path=clean_data_path,
         summary_path=summary_path,
         manifest_path=artifacts_dir / MANIFEST_FILENAME,
         summary=summary,

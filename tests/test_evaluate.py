@@ -74,9 +74,14 @@ def _build_fixture(
         test_ratio=0.15,
         seed=42,
     )
-    parts.train.to_csv(artifacts_dir / "train.csv", index=False)
-    parts.validation.to_csv(artifacts_dir / "validation.csv", index=False)
-    parts.test.to_csv(artifacts_dir / "test.csv", index=False)
+    split_dir = tmp_path / "dataset" / "raw" / "split"
+    for name, frame in (
+        ("train", parts.train),
+        ("validation", parts.validation),
+        ("test", parts.test),
+    ):
+        (split_dir / name).mkdir(parents=True, exist_ok=True)
+        frame.to_csv(split_dir / name / f"{name}.csv", index=False)
 
     combined = pd.concat([parts.train, parts.validation], ignore_index=True)
     features = combined[list(FEATURE_COLUMNS)]
@@ -101,13 +106,15 @@ def _build_fixture(
         with path.open("wb") as handle:
             pickle.dump(model, handle)
 
-    raw_path = tmp_path / "raw_never_read.csv"
+    raw_path = tmp_path / "dataset" / "raw" / "raw_never_read.csv"
+    raw_path.parent.mkdir(parents=True, exist_ok=True)
     config_path = write_config(
         tmp_path / "train.toml",
         raw_data=raw_path,
         artifacts_dir=artifacts_dir,
         output_dir=tmp_path / "output",
         samples_csv=tmp_path / "samples.csv",
+        log_dir=tmp_path / "log",
         extra=extra_config,
     )
     if cv_folds is not None:
@@ -149,12 +156,12 @@ def test_run_evaluate_writes_complete_metrics_artifacts_and_manifest(
     tmp_path: Path,
 ) -> None:
     config, artifacts_dir, raw_path = _build_fixture(tmp_path)
-    test_path = artifacts_dir / "test.csv"
+    test_path = tmp_path / "dataset" / "raw" / "split" / "test" / "test.csv"
     test_hash = sha256_file(test_path)
     test_mtime = test_path.stat().st_mtime_ns
 
-    train_frame = pd.read_csv(artifacts_dir / "train.csv")
-    validation_frame = pd.read_csv(artifacts_dir / "validation.csv")
+    train_frame = pd.read_csv(tmp_path / "dataset" / "raw" / "split" / "train" / "train.csv")
+    validation_frame = pd.read_csv(tmp_path / "dataset" / "raw" / "split" / "validation" / "validation.csv")
     test_frame = pd.read_csv(test_path)
     x_test = test_frame[list(FEATURE_COLUMNS)]
     y_test = test_frame[TARGET_COLUMN]
@@ -166,6 +173,19 @@ def test_run_evaluate_writes_complete_metrics_artifacts_and_manifest(
     assert result.metrics == read_json_artifact(result.metrics_path)
     assert result.manifest_path == artifacts_dir / "manifest.json"
     assert result.manifest_path.is_file()
+    log_path = Path(result.metrics["log_path"])
+    assert log_path.parent == tmp_path / "log"
+    assert log_path.name.startswith("evaluate-")
+    assert log_path.suffix == ".md"
+    log_text = log_path.read_text(encoding="utf-8")
+    assert "# Catatan eksekusi evaluate" in log_text
+    assert result.metrics["selected_model"] in log_text
+    assert "Average precision (mAP) phishing" in log_text
+    assert "Confusion matrix (test)" in log_text
+    assert result.metrics["result_hash"] in log_text
+    assert result.metrics["result_hash"] != sha256_file(result.metrics_path)
+    assert isinstance(result.metrics["result_hash"], str)
+    assert len(result.metrics["result_hash"]) == 64
     assert set(result.plot_paths) == {
         "confusion_matrix",
         "model_comparison",
@@ -339,7 +359,7 @@ def test_evaluate_reports_average_precision_for_selected_and_candidates(
     config, artifacts_dir, _raw_path = _build_fixture(tmp_path)
     result = evaluate.run_evaluate(config)
 
-    test_frame = pd.read_csv(artifacts_dir / "test.csv")
+    test_frame = pd.read_csv(tmp_path / "dataset" / "raw" / "split" / "test" / "test.csv")
     x_test = test_frame[list(FEATURE_COLUMNS)]
     y_test = test_frame[TARGET_COLUMN]
     y_binary = (y_test == -1).astype(int)
@@ -375,7 +395,7 @@ def test_evaluate_average_precision_selected_follows_svm_when_selected_is_svm(
     )
     result = evaluate.run_evaluate(config)
 
-    test_frame = pd.read_csv(artifacts_dir / "test.csv")
+    test_frame = pd.read_csv(tmp_path / "dataset" / "raw" / "split" / "test" / "test.csv")
     x_test = test_frame[list(FEATURE_COLUMNS)]
     y_test = test_frame[TARGET_COLUMN]
     y_binary = (y_test == -1).astype(int)
@@ -395,16 +415,16 @@ def test_evaluate_reads_test_once_and_predicts_selected_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config, artifacts_dir, _raw_path = _build_fixture(tmp_path)
-    test_frame = pd.read_csv(artifacts_dir / "test.csv")
+    test_frame = pd.read_csv(tmp_path / "dataset" / "raw" / "split" / "test" / "test.csv")
     x_test = test_frame[list(FEATURE_COLUMNS)]
     y_test = test_frame[TARGET_COLUMN]
 
     real_load_test = split.load_test
-    load_test_calls: list[Path] = []
+    load_test_calls: list[Config] = []
 
-    def counting_load_test(artifacts_dir_arg):
-        load_test_calls.append(Path(artifacts_dir_arg))
-        return real_load_test(artifacts_dir_arg)
+    def counting_load_test(config_arg):
+        load_test_calls.append(config_arg)
+        return real_load_test(config_arg)
 
     monkeypatch.setattr(split, "load_test", counting_load_test)
 
@@ -443,7 +463,7 @@ def test_evaluate_uses_rf_model_for_importance_when_selected_is_svm(
     assert result.metrics["selected_model"] == "svm"
     assert result.metrics["feature_importance"]["model"] == "random_forest"
 
-    test_frame = pd.read_csv(artifacts_dir / "test.csv")
+    test_frame = pd.read_csv(tmp_path / "dataset" / "raw" / "split" / "test" / "test.csv")
     svm = train.load_svm_model(artifacts_dir)
     svm_pred = svm.predict(test_frame[list(FEATURE_COLUMNS)])
     assert result.metrics["test"]["accuracy"] == pytest.approx(
@@ -494,7 +514,7 @@ def test_mcnemar_without_discordant_pairs() -> None:
 
 def test_cv_uses_config_folds_on_train_only(tmp_path: Path) -> None:
     config, artifacts_dir, _raw_path = _build_fixture(tmp_path, cv_folds=3)
-    train_frame = pd.read_csv(artifacts_dir / "train.csv")
+    train_frame = pd.read_csv(tmp_path / "dataset" / "raw" / "split" / "train" / "train.csv")
 
     result = evaluate.run_evaluate(config)
 
@@ -509,7 +529,7 @@ def test_cv_uses_config_folds_on_train_only(tmp_path: Path) -> None:
 
 def test_evaluate_requires_test_artifact(tmp_path: Path) -> None:
     config, artifacts_dir, _raw_path = _build_fixture(tmp_path)
-    (artifacts_dir / "test.csv").unlink()
+    (tmp_path / "dataset" / "raw" / "split" / "test" / "test.csv").unlink()
 
     with pytest.raises(FileNotFoundError):
         evaluate.run_evaluate(config)
@@ -517,7 +537,7 @@ def test_evaluate_requires_test_artifact(tmp_path: Path) -> None:
 
 def test_cli_evaluate_subcommand(tmp_path: Path) -> None:
     config, artifacts_dir, _raw_path = _build_fixture(tmp_path)
-    test_hash = sha256_file(artifacts_dir / "test.csv")
+    test_hash = sha256_file(tmp_path / "dataset" / "raw" / "split" / "test" / "test.csv")
     root = Path(__file__).resolve().parents[1]
     env = os.environ.copy()
     env["PYTHONPATH"] = str(root / "src") + os.pathsep + env.get(
@@ -562,7 +582,7 @@ def test_cli_evaluate_subcommand(tmp_path: Path) -> None:
         evaluate.PLOT_FEATURE_IMPORTANCE,
     ):
         assert (tmp_path / "output" / filename).is_file()
-    assert sha256_file(artifacts_dir / "test.csv") == test_hash
+    assert sha256_file(tmp_path / "dataset" / "raw" / "split" / "test" / "test.csv") == test_hash
     manifest = read_json_artifact(artifacts_dir / "manifest.json")
     assert manifest["stages"]["evaluate"]["test_read"] is True
 
