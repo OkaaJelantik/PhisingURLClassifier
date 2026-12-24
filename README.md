@@ -229,7 +229,7 @@ Entri dibangun dari artefak `evaluate_metrics.json` dan `manifest.json` sehingga
 
 Setelah preprocessing: 5.772 baris data bersih (2.972 phishing / 2.800 legitimate). Setelah split: 4.040 train (2.080 phishing / 1.960 legitimate), 866 validation (446 / 420), 866 test (446 / 420).
 
-Dataset berasal dari UCI Machine Learning Repository *Phishing Websites* ([DOI 10.24432/C51W2X](https://doi.org/10.24432/C51W2X), CC BY 4.0), didistribusikan melalui Kaggle `eswarchandt/phishing-website-detector` (versi 3). Berkas di repo ini merupakan turunan langsung dari versi Kaggle tersebut.
+Dataset berasal dari UCI Machine Learning Repository *Phishing Websites* ([DOI 10.24432/C51W2X](https://doi.org/10.24432/C51W2X), CC BY 4.0), didistribusikan melalui Kaggle [`eswarchandt/phishing-website-detector`](https://www.kaggle.com/datasets/eswarchandt/phishing-website-detector) (versi 3). Berkas di repo ini merupakan turunan langsung dari versi Kaggle tersebut.
 
 ## Prediksi 3 Profil Sampel
 
