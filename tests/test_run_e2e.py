@@ -459,3 +459,69 @@ def test_failing_acceptance_does_not_fail_run_or_self_check(
     config = load_config(config_path)
     report = run_self_check(config)
     assert report["passed"] is True
+
+
+def test_run_appends_history_and_summary_reports_entry_count(
+    tmp_path: Path,
+) -> None:
+    config_path, artifacts_dir = _prepare(tmp_path)
+
+    first = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+    assert first.returncode == 0, first.stderr
+    assert "riwayat" in first.stdout.lower()
+    assert "1 entri" in first.stdout
+    runs_path = artifacts_dir / "runs.jsonl"
+    assert runs_path.is_file()
+    first_bytes = runs_path.read_bytes()
+    first_lines = first_bytes.decode("utf-8").splitlines()
+    assert len(first_lines) == 1
+    first_entry = json.loads(first_lines[0])
+    assert first_entry["metrics"]["average_precision"] == pytest.approx(
+        read_json_artifact(artifacts_dir / "evaluate_metrics.json")[
+            "average_precision"
+        ]["selected"]
+    )
+    assert "acceptance" in first_entry and "passed" in first_entry["acceptance"]
+
+    second = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+    assert second.returncode == 0, second.stderr
+    assert "2 entri" in second.stdout
+    assert runs_path.read_bytes().startswith(first_bytes)
+    second_lines = runs_path.read_text(encoding="utf-8").splitlines()
+    assert len(second_lines) == 2
+    second_entry = json.loads(second_lines[1])
+    assert second_entry["run_id"] != first_entry["run_id"]
+
+
+def test_self_check_detects_missing_or_mismatched_latest_history(
+    tmp_path: Path,
+) -> None:
+    config_path, artifacts_dir = _prepare(tmp_path)
+    completed = run_cli(["run", "--config", str(config_path)], cwd=tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    config = load_config(config_path)
+    runs_path = artifacts_dir / "runs.jsonl"
+    original = runs_path.read_text(encoding="utf-8")
+
+    # Riwayat hilang seluruhnya.
+    runs_path.unlink()
+    with pytest.raises(SelfCheckError) as excinfo:
+        run_self_check(config)
+    assert "riwayat" in str(excinfo.value).lower()
+
+    # Baris terbaru hilang (berkas kosong).
+    runs_path.write_text("", encoding="utf-8")
+    with pytest.raises(SelfCheckError) as excinfo:
+        run_self_check(config)
+    assert "riwayat" in str(excinfo.value).lower()
+
+    # Entri terbaru tidak cocok dengan artefak evaluasi (AP diubah).
+    entry = json.loads(original.splitlines()[-1])
+    entry["metrics"]["average_precision"] = 0.123
+    runs_path.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    with pytest.raises(SelfCheckError) as excinfo:
+        run_self_check(config)
+    assert "riwayat" in str(excinfo.value).lower()
+
+    runs_path.write_text(original, encoding="utf-8")
+    assert run_self_check(config)["passed"] is True

@@ -38,8 +38,10 @@ Aturan (ADR 0005):
   terpenuhi tidak menggagalkan tahap evaluasi.
 
 Artefak yang ditulis: ``artifacts/evaluate_metrics.json`` (metrik lengkap),
-tiga PNG di direktori output, dan entri tahap ``evaluate`` di
-``artifacts/manifest.json`` (sidik jari artefak, path plot, ``test_read=true``).
+tiga PNG di direktori output, entri tahap ``evaluate`` di
+``artifacts/manifest.json`` (sidik jari artefak, path plot, ``test_read=true``),
+dan satu baris baru di ``artifacts/runs.jsonl`` (riwayat run append-only,
+lihat ``phishing.history``).
 """
 
 from __future__ import annotations
@@ -82,6 +84,7 @@ from sklearn.svm import SVC
 from . import split, train
 from .artifacts import write_json_artifact
 from .config import Config
+from .history import record_run_entry
 from .manifest import MANIFEST_FILENAME, record_stage
 from .preprocess import CLASSES, FEATURE_COLUMNS, TARGET_COLUMN
 
@@ -119,6 +122,9 @@ class EvaluateResult:
     metrics: dict[str, Any]
     plot_paths: dict[str, Path]
     manifest_path: Path
+    history_path: Path
+    history_entry: dict[str, Any]
+    history_count: int
 
 
 def _to_jsonable(value: Any) -> Any:
@@ -152,6 +158,25 @@ def _classifier_name(model: Any) -> str:
     if isinstance(final, DummyClassifier):
         return train.CANDIDATE_DUMMY
     return type(final).__name__
+
+
+def _selected_hyperparameters(
+    artifacts_dir: Path, selected_name: str
+) -> dict[str, Any]:
+    """Hyperparameter model terpilih dari ``best_params.json`` bila ada."""
+    try:
+        best_params = train.load_best_params(artifacts_dir)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(best_params, dict):
+        return {}
+    candidates = best_params.get("candidates")
+    if not isinstance(candidates, dict):
+        return {}
+    params = candidates.get(selected_name)
+    if not isinstance(params, dict):
+        return {}
+    return _to_jsonable(params)
 
 
 def _validate_frame(frame: pd.DataFrame, name: str) -> None:
@@ -750,10 +775,14 @@ def run_evaluate(config: Config) -> EvaluateResult:
     mcnemar = mcnemar_phishing(y_test, rf_pred, svm_pred)
     importance = feature_importance(rf_model)
     acceptance = acceptance_block(test_metrics, config)
+    selected_hyperparameters = _selected_hyperparameters(
+        artifacts_dir, selected_name
+    )
 
     metrics: dict[str, Any] = {
         "stage": "evaluate",
         "selected_model": selected_name,
+        "selected_hyperparameters": selected_hyperparameters,
         "label_order": [int(label) for label in LABEL_ORDER],
         "positive_class": PHISHING_CLASS,
         "rows": {
@@ -799,13 +828,14 @@ def run_evaluate(config: Config) -> EvaluateResult:
         importance["top"], plot_paths["feature_importance"]
     )
 
-    record_stage(
+    manifest = record_stage(
         artifacts_dir,
         stage="evaluate",
         config=config,
         artifact_paths=[metrics_path, *plot_paths.values()],
         extra={
             "selected_model": selected_name,
+            "hyperparameters": selected_hyperparameters,
             "test_read": True,
             "test_rows": int(len(test_frame)),
             "cv_folds": int(config.tuning.cv_folds),
@@ -822,10 +852,16 @@ def run_evaluate(config: Config) -> EvaluateResult:
             "metrics_file": METRICS_FILENAME,
         },
     )
+    history_entry, history_count, history_path = record_run_entry(
+        artifacts_dir, metrics, manifest
+    )
 
     return EvaluateResult(
         metrics_path=metrics_path,
         metrics=metrics,
         plot_paths=plot_paths,
         manifest_path=artifacts_dir / MANIFEST_FILENAME,
+        history_path=history_path,
+        history_entry=history_entry,
+        history_count=history_count,
     )
