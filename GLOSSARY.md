@@ -53,5 +53,29 @@ Baris pada `samples/profiles.csv` berisi kolom identitas `profile` dan 30 fitur;
 _Avoid_: data baru sintetis, sampel palsu
 
 **Hasil prediksi**:
-Artefak `artifacts/predictions.csv` dengan kolom `profile`, `true_class`, `predicted_code`, `predicted_label`, dan `correct`.
+Artefak `artifacts/predictions.csv` dengan kolom `profile`, `true_class`, `predicted_code`, `predicted_label`, `correct`, dan skor phishing.
 _Avoid_: output model, tebakan
+
+**Skor phishing**:
+Tingkat keyakinan model bahwa satu profil termasuk phishing; dipakai untuk memeringkat prediksi dan menghitung average precision.
+_Avoid_: probabilitas, confidence, peluang
+
+**Average precision (mAP)**:
+Ringkasan kurva precision–recall kelas phishing; pada klasifikasi biner proyek ini disebut mAP.
+_Avoid_: AUC-PR, PR-AUC
+
+**Kriteria penerimaan**:
+Ambang batas metrik yang ditetapkan Owner untuk menyatakan hasil evaluasi sudah cukup; hasil di bawah ambang dinyatakan belum cukup dan menjadi dasar iterasi.
+_Avoid_: threshold, target akurasi, standar bukti
+
+**Riwayat run**:
+Catatan permanen setiap run eksperimen (konfigurasi, model, metrik) yang tidak tertimpa run berikutnya.
+_Avoid_: log, history, arsip
+
+**Perbandingan run**:
+Menyandingkan metrik beberapa run eksperimen untuk menilai apakah perubahan split, seed, atau model memperbaiki error sebelumnya.
+_Avoid_: benchmark, komparasi model
+
+**Prediksi profil tunggal**:
+Prediksi atas satu baris profil yang 30 fiturnya sudah tersedia, tanpa mengambil fitur dari URL secara langsung.
+_Avoid_: prediksi real-time, scraping
