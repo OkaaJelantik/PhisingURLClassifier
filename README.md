@@ -259,7 +259,7 @@ Setiap baris `artifacts/predictions.csv` juga menyertakan kolom `phishing_score`
 
 - [`PRD.md`](PRD.md) — spesifikasi, success criteria, guardrail, checkpoint.
 - [`GLOSSARY.md`](GLOSSARY.md) — istilah domain.
-- [`docs/adr/`](docs/adr/) — keputusan arsitektur (ADR 0001–0009).
+- [`docs/adr/`](docs/adr/) — keputusan arsitektur (ADR 0001–0010).
 - [`context/project.md`](context/project.md) — ringkasan fakta proyek dan hasil (on-demand).
 - [`AGENTS.md`](AGENTS.md) — panduan kerja agen dan aturan graph arsitektur.
 - [`docs/agents/`](docs/agents/) — konvensi issue tracker, triage label, dan domain docs.
